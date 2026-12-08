@@ -1,0 +1,33 @@
+x-virtus: &virtus
+  build: .
+  # En Linux ambos servicios conservan su escucha original en 127.0.0.1.
+  network_mode: host
+  environment:
+    VIRTUS_DB: /var/lib/virtus/virtus.sqlite3
+    VIRTUS_TZ: ${VIRTUS_TZ:-America/Argentina/Buenos_Aires}
+  volumes:
+    - virtus-data:/var/lib/virtus
+  init: true
+  restart: unless-stopped
+  cap_drop:
+    - ALL
+  security_opt:
+    - no-new-privileges:true
+
+services:
+  web:
+    <<: *virtus
+    command: ["python", "-m", "virtus.web", "--port", "${VIRTUS_WEB_PORT:-8765}"]
+  gateway:
+    <<: *virtus
+    command: ["python", "-m", "virtus.gateway", "serve", "--bind", "127.0.0.1", "--port", "${VIRTUS_GATEWAY_PORT:-8767}"]
+  desktop:
+    <<: *virtus
+    profiles: ["desktop"]
+    env_file:
+      - path: ./data/activitywatch.env
+        required: false
+    command: ["python", "-m", "virtus.desktop", "--url", "http://127.0.0.1:15612", "--interval", "60", "--browser"]
+
+volumes:
+  virtus-data:

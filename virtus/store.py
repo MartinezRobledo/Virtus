@@ -1,0 +1,196 @@
+"""SQLite compartido por la interfaz y el servidor MCP."""
+import json
+import os
+import sqlite3
+from contextlib import closing
+from datetime import date, datetime, time
+from pathlib import Path
+from zoneinfo import ZoneInfo
+
+ZONE = ZoneInfo(os.environ.get("VIRTUS_TZ", "America/Argentina/Buenos_Aires"))
+DB = Path(os.environ.get("VIRTUS_DB", Path(__file__).resolve().parents[1] / "data" / "virtus.sqlite3"))
+STATUSES = {
+    "unknown": "Sin evidencia",
+    "observed": "Observada",
+    "inferred": "Inferida",
+    "skipped": "Omitida",
+}
+
+
+def now():
+    return datetime.now(ZONE)
+
+
+def day_key(value):
+    day = date.fromisoformat(value)
+    if day.isoformat() != value or not 1900 <= day.year <= 9998:
+        raise ValueError("Usá una fecha válida con formato AAAA-MM-DD.")
+    return value
+
+
+def clean(value, limit):
+    value = value.strip()
+    if not value or len(value) > limit:
+        raise ValueError(f"El texto debe tener entre 1 y {limit} caracteres.")
+    return value
+
+
+def connect():
+    con = sqlite3.connect(DB)
+    con.row_factory = sqlite3.Row
+    return con
+
+
+def initialize():
+    DB.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
+    with closing(connect()) as con, con:
+        con.executescript("""
+            CREATE TABLE IF NOT EXISTS entries (
+                id TEXT PRIMARY KEY, kind TEXT NOT NULL, body TEXT NOT NULL,
+                day TEXT NOT NULL, created_at TEXT NOT NULL,
+                source TEXT NOT NULL, processed_at TEXT
+            );
+            CREATE INDEX IF NOT EXISTS entries_day ON entries(day, created_at);
+            CREATE TABLE IF NOT EXISTS plans (
+                day TEXT NOT NULL, version INTEGER NOT NULL,
+                focus TEXT NOT NULL, items TEXT NOT NULL, published_at TEXT NOT NULL,
+                PRIMARY KEY (day, version)
+            );
+            CREATE TABLE IF NOT EXISTS monitor_devices (
+                id TEXT PRIMARY KEY, name TEXT NOT NULL, token_hash TEXT UNIQUE,
+                created_ms INTEGER NOT NULL
+            );
+            CREATE TABLE IF NOT EXISTS monitor_samples (
+                device TEXT NOT NULL REFERENCES monitor_devices(id),
+                feed TEXT NOT NULL, event_key TEXT NOT NULL,
+                start_ms INTEGER NOT NULL, end_ms INTEGER NOT NULL,
+                subject TEXT NOT NULL, amount REAL, observed_ms INTEGER NOT NULL,
+                PRIMARY KEY (device, feed, event_key)
+            );
+            CREATE INDEX IF NOT EXISTS monitor_sample_time ON monitor_samples(feed, start_ms, end_ms);
+            CREATE INDEX IF NOT EXISTS monitor_sample_start ON monitor_samples(start_ms, end_ms);
+            CREATE TABLE IF NOT EXISTS monitor_reports (
+                device TEXT NOT NULL REFERENCES monitor_devices(id),
+                feed TEXT NOT NULL, state TEXT NOT NULL,
+                observed_ms INTEGER NOT NULL, received_ms INTEGER NOT NULL,
+                last_data_ms INTEGER,
+                PRIMARY KEY (device, feed)
+            );
+            CREATE TABLE IF NOT EXISTS monitor_cursors (
+                bucket TEXT PRIMARY KEY, end_ms INTEGER NOT NULL
+            );
+        """)
+
+
+def save_entry(entry_id, kind, body, day, source):
+    entry_id = clean(entry_id, 100)
+    day = day_key(day)
+    body = clean(body, 2000)
+    if kind not in {"activity", "context"}:
+        raise ValueError("Elegí actividad o contexto.")
+    with closing(connect()) as con, con:
+        con.execute("""
+            INSERT INTO entries (id, kind, body, day, created_at, source)
+            VALUES (?, ?, ?, ?, ?, ?) ON CONFLICT(id) DO NOTHING
+        """, (entry_id, kind, body, day, now().isoformat(timespec="seconds"), source))
+        entry = dict(con.execute("SELECT * FROM entries WHERE id = ?", (entry_id,)).fetchone())
+        if (entry["kind"], entry["body"], entry["day"], entry["source"]) != (kind, body, day, source):
+            raise ValueError("Ese identificador ya corresponde a otro registro.")
+        return entry
+
+
+def entries(start, end, limit=100, pending=False):
+    start, end = day_key(start), day_key(end)
+    if start > end or not 1 <= limit <= 100:
+        raise ValueError("Revisá las fechas y usá un límite entre 1 y 100.")
+    with closing(connect()) as con:
+        rows = con.execute("""
+            SELECT * FROM entries
+            WHERE day BETWEEN ? AND ?
+              AND (? = 0 OR (kind = 'context' AND processed_at IS NULL))
+            ORDER BY day DESC, created_at DESC, rowid DESC LIMIT ?
+        """, (start, end, pending, limit)).fetchall()
+        return [dict(row) for row in rows]
+
+
+def pending_count():
+    with closing(connect()) as con:
+        return con.execute("""
+            SELECT count(*) FROM entries WHERE kind = 'context' AND processed_at IS NULL
+        """).fetchone()[0]
+
+
+def mark_processed(entry_id):
+    with closing(connect()) as con, con:
+        cursor = con.execute("""
+            UPDATE entries SET processed_at = COALESCE(processed_at, ?)
+            WHERE id = ? AND kind = 'context'
+        """, (now().isoformat(timespec="seconds"), entry_id))
+        if not cursor.rowcount:
+            raise ValueError("No se encontró la nota de contexto.")
+        return dict(con.execute("SELECT * FROM entries WHERE id = ?", (entry_id,)).fetchone())
+
+
+def decode_plan(row):
+    if row is None:
+        return None
+    plan = dict(row)
+    plan["items"] = json.loads(plan["items"])
+    return plan
+
+
+def get_plan(day, version=None):
+    day = day_key(day)
+    with closing(connect()) as con:
+        return decode_plan(con.execute("""
+            SELECT * FROM plans WHERE day = ? AND (? IS NULL OR version = ?)
+            ORDER BY version DESC LIMIT 1
+        """, (day, version, version)).fetchone())
+
+
+def last_plan_day(before):
+    with closing(connect()) as con:
+        return con.execute("SELECT max(day) FROM plans WHERE day < ?", (before,)).fetchone()[0]
+
+
+def publish_plan(day, focus, items, expected_version):
+    day, focus = day_key(day), clean(focus, 280)
+    if not 1 <= len(items) <= 30:
+        raise ValueError("El plan debe tener entre 1 y 30 actividades.")
+    normalized = []
+    for item in items:
+        hour = item.get("time")
+        if hour is not None and time.fromisoformat(hour).isoformat(timespec="minutes") != hour:
+            raise ValueError("Usá una hora local con formato HH:MM.")
+        minutes = item.get("minutes")
+        if minutes is not None and not 1 <= minutes <= 1440:
+            raise ValueError("La duración debe estar entre 1 y 1440 minutos.")
+        status = item.get("status", "unknown")
+        if status not in STATUSES:
+            raise ValueError("Estado de actividad desconocido.")
+        normalized.append({
+            "title": clean(item["title"], 160),
+            "time": hour,
+            "minutes": minutes,
+            "status": status,
+            "goal": clean(item["goal"], 160) if item.get("goal") else None,
+        })
+    normalized.sort(key=lambda item: item["time"] or "24:00")
+    with closing(connect()) as con, con:
+        con.execute("BEGIN IMMEDIATE")
+        current = decode_plan(con.execute("""
+            SELECT * FROM plans WHERE day = ? ORDER BY version DESC LIMIT 1
+        """, (day,)).fetchone())
+        version = current["version"] if current else 0
+        if current and current["focus"] == focus and current["items"] == normalized:
+            return current
+        if version != expected_version:
+            raise ValueError(f"El plan cambió. Consultá la versión {version} antes de publicar.")
+        published_at = now().isoformat(timespec="seconds")
+        con.execute("INSERT INTO plans VALUES (?, ?, ?, ?, ?)", (
+            day, version + 1, focus, json.dumps(normalized, ensure_ascii=False), published_at,
+        ))
+        return {
+            "day": day, "version": version + 1, "focus": focus,
+            "items": normalized, "published_at": published_at,
+        }

@@ -1,0 +1,243 @@
+"""Eventos de dispositivos y estado de cada fuente."""
+import hashlib
+import math
+import secrets
+from contextlib import closing
+from datetime import date, datetime, time, timedelta
+from urllib.parse import urlsplit
+
+from . import store
+
+FEEDS = {
+    "desktop_apps": ("Computadora · Aplicaciones", "interval"),
+    "desktop_idle": ("Computadora · Inactividad", "interval"),
+    "browser": ("Navegador · Dominios", "interval"),
+    "android_apps": ("Android · Aplicaciones", "interval"),
+    "health_steps": ("Health Connect · Pasos", "steps"),
+    "health_sleep": ("Health Connect · Sueño", "interval"),
+    "health_exercise": ("Health Connect · Entrenamientos", "interval"),
+    "health_heart": ("Health Connect · Frecuencia cardíaca", "bpm"),
+}
+PHONE_FEEDS = frozenset(key for key in FEEDS if key.startswith(("android_", "health_")))
+DESKTOP_FEEDS = FEEDS.keys() - PHONE_FEEDS
+STATES = {
+    "ready": "Datos recibidos",
+    "empty": "Sin datos en la consulta",
+    "permission": "Permiso pendiente",
+    "unavailable": "Fuente no disponible",
+    "paused": "En pausa",
+}
+DAY_MS = 86_400_000
+CUTOFF = 253_370_764_800_000
+COLLECTOR_ID = "activitywatch-local"
+
+
+def millis():
+    return int(store.now().timestamp() * 1000)
+
+
+def pair(name):
+    name = text(name, 60)
+    device = secrets.token_hex(8)
+    token = secrets.token_urlsafe(32)
+    with closing(store.connect()) as con, con:
+        con.execute("INSERT INTO monitor_devices VALUES (?, ?, ?, ?)",
+                    (device, name, digest(token), millis()))
+    return device, token
+
+
+def digest(token):
+    return hashlib.sha256(token.encode()).hexdigest()
+
+
+def revoke(device):
+    with closing(store.connect()) as con, con:
+        return con.execute("UPDATE monitor_devices SET token_hash = NULL WHERE id = ? AND token_hash IS NOT NULL",
+                           (device,)).rowcount > 0
+
+
+def devices():
+    with closing(store.connect()) as con:
+        return [dict(row) for row in con.execute("""
+            SELECT id, name, token_hash IS NOT NULL AS active FROM monitor_devices ORDER BY created_ms
+        """)]
+
+
+def text(value, limit):
+    if not isinstance(value, str) or not value.strip() or len(value) > limit:
+        raise ValueError("Campo de texto inválido.")
+    return value.strip()
+
+
+def timestamp(value):
+    if type(value) is not int or not 0 < value < CUTOFF:
+        raise ValueError("Marca temporal inválida.")
+    return value
+
+
+def hostname(value):
+    host = urlsplit(value if "://" in value else "https://" + value).hostname
+    if not host or len(host) > 253 or any(not (char.isascii() and (char.isalnum() or char in ".-:")) for char in host):
+        raise ValueError("Dominio inválido.")
+    return host.lower().rstrip(".")
+
+
+def validate_batch(payload, feeds):
+    if not isinstance(payload, dict):
+        raise ValueError("Se esperaba un objeto JSON.")
+    samples, reports = payload.get("samples"), payload.get("reports")
+    if not isinstance(samples, list) or not isinstance(reports, list) or len(samples) > 500 or len(reports) > len(feeds):
+        raise ValueError("Se esperaban muestras y estados dentro del límite del lote.")
+    latest = millis() + 10 * 60_000
+    normalized = []
+    for sample in samples:
+        if not isinstance(sample, dict):
+            raise ValueError("Muestra inválida.")
+        feed = text(sample.get("feed"), 32)
+        if feed not in feeds:
+            raise ValueError("Fuente inválida para el recolector.")
+        event_key = text(sample.get("key"), 180)
+        start, end, observed = (timestamp(sample.get(key)) for key in ("start_ms", "end_ms", "observed_ms"))
+        if not start < end <= latest or end - start > 7 * DAY_MS or not start <= observed <= latest:
+            raise ValueError("Intervalo o fecha de observación inválidos.")
+        subject = text(sample.get("subject"), 253)
+        units = FEEDS[feed][1]
+        amount = sample.get("amount")
+        if units == "interval":
+            if amount is not None:
+                raise ValueError("Las duraciones se calculan con el intervalo.")
+            if feed == "browser":
+                subject = hostname(subject)
+            elif feed == "desktop_idle" and subject not in {"afk", "not-afk"}:
+                raise ValueError("Estado de inactividad inválido.")
+        elif (type(amount) not in {int, float} or not 0 <= amount <= (100_000_000 if units == "steps" else 400)
+              or not math.isfinite(amount) or (units == "steps" and amount != int(amount))):
+            raise ValueError("Medición inválida.")
+        normalized.append((feed, event_key, start, end, subject, amount, observed))
+    statuses = []
+    report_feeds = set()
+    for report in reports:
+        if not isinstance(report, dict):
+            raise ValueError("Estado inválido.")
+        feed = text(report.get("feed"), 32)
+        state = text(report.get("state"), 20)
+        observed = timestamp(report.get("observed_ms"))
+        if feed not in feeds or feed in report_feeds or state not in STATES or observed > latest:
+            raise ValueError("Estado de fuente inválido.")
+        report_feeds.add(feed)
+        statuses.append((feed, state, observed))
+    return normalized, statuses
+
+
+def write(con, device, samples, reports):
+    con.executemany("""
+        INSERT INTO monitor_samples VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+        ON CONFLICT(device, feed, event_key) DO UPDATE SET
+            start_ms=excluded.start_ms, end_ms=excluded.end_ms, subject=excluded.subject,
+            amount=excluded.amount, observed_ms=excluded.observed_ms
+        WHERE excluded.observed_ms > monitor_samples.observed_ms
+    """, ((device, *sample) for sample in samples))
+    received = millis()
+    con.executemany("""
+        INSERT INTO monitor_reports VALUES (?, ?, ?, ?, ?, ?)
+        ON CONFLICT(device, feed) DO UPDATE SET
+            state=excluded.state, observed_ms=excluded.observed_ms, received_ms=excluded.received_ms,
+            last_data_ms=COALESCE(excluded.last_data_ms, monitor_reports.last_data_ms)
+        WHERE excluded.observed_ms > monitor_reports.observed_ms
+    """, ((device, feed, state, observed, received, observed if state == "ready" else None)
+          for feed, state, observed in reports))
+
+
+def ingest(token, payload):
+    with closing(store.connect()) as con, con:
+        con.execute("BEGIN IMMEDIATE")
+        row = con.execute("SELECT id FROM monitor_devices WHERE token_hash = ?", (digest(token),)).fetchone()
+        if row is None:
+            raise PermissionError("Token inválido.")
+        samples, reports = validate_batch(payload, PHONE_FEEDS)
+        write(con, row["id"], samples, reports)
+    return {"samples": len(samples), "reports": len(reports)}
+
+
+def cursor(bucket):
+    with closing(store.connect()) as con:
+        row = con.execute("SELECT end_ms FROM monitor_cursors WHERE bucket = ?", (bucket,)).fetchone()
+        return row["end_ms"] if row else None
+
+
+def write_desktop(samples, reports, checkpoint=None):
+    with closing(store.connect()) as con, con:
+        con.execute("INSERT OR IGNORE INTO monitor_devices VALUES (?, 'ActivityWatch local', NULL, ?)",
+                    (COLLECTOR_ID, millis()))
+        for offset in range(0, len(samples), 500):
+            data, _ = validate_batch({"samples": samples[offset:offset + 500], "reports": []}, DESKTOP_FEEDS)
+            write(con, COLLECTOR_ID, data, [])
+        _, states = validate_batch({"samples": [], "reports": reports}, DESKTOP_FEEDS)
+        write(con, COLLECTOR_ID, [], states)
+        if checkpoint:
+            con.execute("""
+                INSERT INTO monitor_cursors VALUES (?, ?) ON CONFLICT(bucket) DO UPDATE
+                SET end_ms=MAX(excluded.end_ms, monitor_cursors.end_ms)
+            """, checkpoint)
+
+
+def day_range(start, end):
+    first, last = (date.fromisoformat(store.day_key(value)) for value in (start, end))
+    if not 0 <= (last - first).days <= 30:
+        raise ValueError("Elegí un rango de hasta 31 días.")
+    return tuple(int(datetime.combine(day, time.min, store.ZONE).timestamp() * 1000)
+                 for day in (first, last + timedelta(days=1)))
+
+
+def read_samples(start, end, feed=None, limit=100, offset=0):
+    low, high = day_range(start, end)
+    if not 1 <= limit <= 200 or offset < 0 or (feed is not None and feed not in FEEDS):
+        raise ValueError("Fuente, límite o desplazamiento inválido.")
+    with closing(store.connect()) as con:
+        rows = con.execute("""
+            SELECT device, feed, event_key, start_ms, end_ms, subject, amount, observed_ms
+            FROM monitor_samples WHERE start_ms < ? AND end_ms > ? AND (? IS NULL OR feed = ?)
+            ORDER BY start_ms DESC, device, feed, event_key LIMIT ? OFFSET ?
+        """, (high, low, feed, feed, limit, offset)).fetchall()
+        return [dict(row) for row in rows]
+
+
+def source_status():
+    with closing(store.connect()) as con:
+        rows = con.execute("""
+            SELECT device, name, feed, state, observed_ms, received_ms, last_data_ms
+            FROM monitor_reports JOIN monitor_devices ON id = device ORDER BY feed, device
+        """).fetchall()
+        return [dict(row) for row in rows]
+
+
+def day_summary(day):
+    low, high = day_range(day, day)
+    with closing(store.connect()) as con:
+        rows = con.execute("""
+            SELECT device, feed, subject, start_ms, end_ms, amount FROM monitor_samples
+            WHERE start_ms < ? AND end_ms > ? ORDER BY start_ms
+        """, (high, low)).fetchall()
+    groups = {}
+    for row in rows:
+        key = (row["device"], row["feed"], row["subject"])
+        start, end = max(low, row["start_ms"]), min(high, row["end_ms"])
+        groups.setdefault(key, []).append((start, end, row["amount"], row["start_ms"]))
+    output = []
+    for (device, feed, subject), values in groups.items():
+        unit = FEEDS[feed][1]
+        if unit == "interval":
+            milliseconds, previous = 0, low
+            for start, end, _, _ in values:
+                milliseconds += max(0, end - max(start, previous))
+                previous = max(end, previous)
+            total = milliseconds / 1000
+        else:
+            # Las mediciones diarias pertenecen al día local en que comienza la ventana.
+            attempts = [item for item in values if low <= item[3] < high]
+            if not attempts:
+                continue
+            total = max(attempts, key=lambda item: item[3])[2]
+        output.append({"device": device, "feed": feed, "subject": subject, "amount": total,
+                       "unit": "seconds" if unit == "interval" else unit})
+    return sorted(output, key=lambda row: (row["feed"], -row["amount"], row["subject"]))

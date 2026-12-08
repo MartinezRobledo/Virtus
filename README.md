@@ -1,0 +1,148 @@
+# Virtus
+
+Primera versión local de una app personal de mejora continua basada en Kaizen. Conserva las notas, las actividades y las versiones del plan en SQLite. La interfaz y el servidor MCP usan la misma base de datos.
+
+## Abrir la app
+
+Con Python 3.11 o posterior, ejecutá desde la raíz del proyecto:
+
+```bash
+python3 -m virtus.web
+```
+
+Abrí [Virtus](http://127.0.0.1:8765). Podés elegir una fecha, registrar actividad o contexto y revisar el plan, el historial y el progreso. La primera apertura muestra un registro vacío. El plan aparece cuando un cliente MCP lo publica.
+
+La base se guarda en `data/virtus.sqlite3`. Si querés usar otra ubicación, definí `VIRTUS_DB` con una ruta absoluta tanto para la interfaz como para MCP. La zona horaria predeterminada es Buenos Aires y se puede cambiar con `VIRTUS_TZ` antes de empezar a registrar datos.
+
+### Ejecutar con Docker Compose en Linux
+
+```bash
+docker compose up -d --build
+docker compose ps
+```
+
+Si tu instalación de Docker Engine ofrece el constructor clásico y todavía no incluye Buildx, ejecutá la compilación con `DOCKER_BUILDKIT=0 docker compose up -d --build`.
+
+El panel escucha en `127.0.0.1:8765` y el receptor móvil en `127.0.0.1:8767`. Ambos usan la red del host para conservar su escucha en localhost. Si ya tenés Virtus corriendo localmente, podés usar otros puertos y un proyecto de prueba independiente:
+
+```bash
+VIRTUS_WEB_PORT=18765 VIRTUS_GATEWAY_PORT=18767 docker compose -p virtus-prueba up -d --build
+```
+
+La base SQLite se comparte en el volumen `virtus-data` del proyecto Compose y persiste después de `docker compose down`. El volumen empieza vacío y es independiente de `data/virtus.sqlite3`. Para vincular un celular al despliegue, generá el token dentro del contenedor del receptor:
+
+```bash
+docker compose exec gateway python -m virtus.gateway pair "Motorola Edge"
+```
+
+Cuando se despliegue en Debian, Tailscale Serve puede terminar HTTPS y reenviar las solicitudes al receptor local. El panel se puede consultar por un túnel SSH. [Configuración de Tailscale Serve](https://tailscale.com/docs/reference/tailscale-cli/serve)
+
+## Conectar un cliente MCP local
+
+En un entorno virtual de Python con pip:
+
+```bash
+python3 -m venv .venv
+.venv/bin/python -m pip install -r requirements.txt
+```
+
+Configurá el cliente para lanzar el servidor por **stdio** con el ejecutable absoluto `.venv/bin/python`, los argumentos `-m virtus.mcp_server` y la raíz del proyecto como directorio de trabajo. Si el cliente no permite indicar el directorio de trabajo, añadí la ruta absoluta del proyecto como `PYTHONPATH` en el entorno del servidor.
+
+| Herramienta | Operación |
+| --- | --- |
+| `get_agent_instructions` | Fecha local, zona horaria y pautas de planificación. |
+| `get_activity_history` | Actividades y notas en un rango de fechas inclusivo. |
+| `get_pending_context` | Notas pendientes de un rango de fechas. |
+| `save_activity` | Guarda una actividad. Usá el mismo `event_id` al reintentar el mismo registro. |
+| `mark_context_processed` | Marca una nota como procesada. |
+| `get_daily_plan` | Lee el plan vigente de una fecha o, si se indica, una versión anterior. |
+| `publish_daily_plan` | Publica una versión completa. Indicá `expected_version: 0` para el primer plan o la versión devuelta por la lectura para revisarlo. |
+
+Para probar el flujo, registrá una nota desde Virtus y pedile al cliente que consulte las notas de hoy y publique un plan con una actividad breve. Recargá la página para ver el plan. Cada actividad admite hora local, duración, objetivo asociado y estado de cumplimiento. Usá `unknown` cuando falte evidencia de cumplimiento.
+
+## Verificar la integración
+
+```bash
+.venv/bin/python -m unittest discover -s tests -v
+```
+
+Las pruebas usan bases temporales. Verifican que un cliente MCP publique y revise un plan, que el importador reanude la lectura ante una falla de ActivityWatch y que el receptor HTTPS valide el token y deduplique reintentos. ActivityWatch se simula con un servidor HTTP local. Para la prueba HTTPS se requiere OpenSSL.
+
+## Alcance de esta versión
+
+El registro manual y el monitoreo automático alimentan el ciclo de lectura y publicación del plan. El widget de voz, los objetivos y experimentos como entidades propias y la ejecución programada del agente quedan pendientes. El servidor MCP funciona con clientes locales compatibles con stdio. La integración programada con ChatGPT sigue pendiente de validación.
+
+## Monitoreo automático
+
+El panel **Monitoreo** muestra las mediciones del día elegido y la última sincronización por fuente. Distingue las respuestas vacías, los permisos pendientes y la inactividad observada. El resumen se calcula en SQLite y también está disponible para un cliente MCP con `get_monitoring_summary` y `get_monitoring_samples`.
+
+### Computadora y navegador
+
+1. Iniciá [ActivityWatch](https://docs.activitywatch.net/en/latest/getting-started.html) en el equipo que querés medir. En GNOME con Wayland, ActivityWatch documenta que el registro de aplicaciones requiere la extensión *Focused Window D-Bus*. La captura de inactividad depende del watcher correspondiente. [Compatibilidad con Wayland](https://docs.activitywatch.net/en/latest/faq.html)
+2. Arrancá el importador desde la raíz de Virtus. Puede ejecutarse con la interfaz cerrada.
+
+```bash
+python3 -m virtus.desktop
+```
+
+La primera consulta importa hasta siete días disponibles. Luego continúa desde el último punto guardado y vuelve a consultar los eventos recientes que ActivityWatch todavía puede estar actualizando. Si usás el watcher web de ActivityWatch, agregá `--browser` para guardar únicamente dominios HTTP(S) en Virtus. Los títulos de ventanas y las rutas, consultas y fragmentos de URL se descartan. El watcher web puede conservar más información en su propia base. Si activaste el token de API de ActivityWatch, pasalo como `VIRTUS_ACTIVITYWATCH_KEY` al importador.
+
+En la instalación local de Virtus, **ActivityWatch Web Watcher** envía los datos de la pestaña activa a `127.0.0.1:5600`. El receptor `python3 -m virtus.browser` valida el origen de la extensión oficial, descarta las pestañas privadas y reenvía únicamente el dominio al servidor de ActivityWatch con autenticación en el puerto 5612. El servicio de usuario `virtus-navegador.service` lo inicia junto al importador. Instalá la extensión en el perfil de Chrome que usás para navegar y revisá **Navegador · Dominios** en el panel. [Extensión oficial de ActivityWatch para Chrome](https://chromewebstore.google.com/detail/activitywatch-web-watcher/nglaklhklhcoonedhgnpgddginnjdadi)
+
+Para llevar esas mediciones al despliegue Compose, desde la computadora que ejecuta ActivityWatch abrí un túnel SSH inverso con `ssh -NT -o ExitOnForwardFailure=yes -R 127.0.0.1:15612:127.0.0.1:5612 usuario@servidor`. En el servidor guardá `VIRTUS_ACTIVITYWATCH_KEY` en `data/activitywatch.env` con permisos `0600` si ActivityWatch requiere autenticación. Ejecutá `docker compose up -d --build desktop` para iniciar el importador del servidor. El panel y ese importador comparten el volumen SQLite del despliegue. El importador reintenta la lectura si el túnel se corta.
+
+### Motorola Edge y Huawei Band 11
+
+El recolector Android lee intervalos de uso de aplicaciones y, desde **Health Connect**, pasos agregados, sesiones de sueño, entrenamientos y frecuencia cardíaca promedio. Puede filtrar los datos de salud por el paquete de origen para aislar los que provienen de la pulsera. El teléfono guarda los lotes pendientes en su propia base SQLite y los reenvía cuando recupera la conexión. WorkManager solicita una ejecución cada 30 minutos y Android decide el momento efectivo. La lectura de salud en segundo plano requiere que Health Connect ofrezca esa función y que el permiso esté concedido. En equipos sin esa función, **Guardar y sincronizar** permite leer salud en primer plano. [Lectura en segundo plano en Health Connect](https://developer.android.com/health-and-fitness/health-connect/read-data)
+
+Para la pulsera, configurá una de estas rutas y verificá en Health Connect que aparezca cada categoría de interés antes de conectarla a Virtus:
+
+- **Gadgetbridge → Health Connect.** El proyecto admite exportación a Health Connect y documenta la Band 11 como experimental. Seleccioná la pulsera en los dispositivos que se exportan y habilitá *Sync after device sync* para que Gadgetbridge envíe las mediciones automáticamente. En Virtus podés seleccionar el paquete del exportador en **Origen de Health Connect**. [Band 11 en Gadgetbridge](https://gadgetbridge.org/gadgets/wearables/huawei-honor/#huawei-band-11) · [Exportación a Health Connect](https://gadgetbridge.org/basics/integrations/health-connect/)
+- **Huawei Health → Health Sync → Health Connect.** Permite conservar la configuración de Huawei Health. Health Sync es una app externa con licencia luego de la prueba y usa permisos propios. Confirmá en Health Connect qué categorías está escribiendo antes de activarlas en Virtus. [Huawei Health para Android](https://consumer.huawei.com/en/support/content/en-us16008856/) · [Health Sync](https://play.google.com/store/apps/details?id=nl.appyhapps.healthsync)
+
+Dejá el origen en blanco para importar los agregados combinados de Health Connect. La pantalla de detalle de cada métrica en Health Connect identifica la aplicación que escribió esos datos. Virtus registra el intervalo de las sesiones de sueño y el promedio diario de pulso, sin guardar rutas GPS.
+
+### Conectar el recolector a Virtus
+
+Creá un token para el teléfono, copiá el valor al recolector Android y mantenelo privado.
+
+```bash
+python3 -m virtus.gateway pair "Motorola Edge"
+```
+
+**Red local.** Usá HTTPS para sincronizar automáticamente mientras el teléfono esté en tu red. Seleccioná la IPv4 local del equipo que corre Virtus y usá la misma dirección en el certificado y en el recolector. Este ejemplo usa OpenSSL y un certificado local. Copiá al teléfono solo `virtus.crt` e importalo desde la app.
+
+```bash
+read -r -p 'IPv4 local del equipo Virtus: ' VIRTUS_LOCAL_IP
+mkdir -p data/tls
+(umask 077 && openssl req -x509 -newkey rsa:2048 -noenc -days 365 \
+  -subj "/CN=$VIRTUS_LOCAL_IP" -addext "subjectAltName=IP:$VIRTUS_LOCAL_IP" \
+  -keyout data/tls/virtus.key -out data/tls/virtus.crt)
+python3 -m virtus.gateway serve --bind "$VIRTUS_LOCAL_IP" \
+  --cert data/tls/virtus.crt --key data/tls/virtus.key
+```
+
+Usá `https://IP-LOCAL:8767` en el teléfono. Si cambia la IP, actualizá el certificado y la dirección. El equipo receptor debe estar encendido o el teléfono acumulará lotes para el próximo envío.
+
+**Prueba por USB.** Con depuración USB habilitada y un celular autorizado en ADB:
+
+```bash
+adb reverse tcp:8767 tcp:8767
+python3 -m virtus.gateway serve
+```
+
+Usá `http://127.0.0.1:8767` durante la prueba. La sincronización por este método depende de que el túnel USB siga abierto.
+
+En la app **Virtus · Recolector**, pegá el token y concedé acceso de uso y los permisos de Health Connect que quieras habilitar. Tocá **Guardar y sincronizar**, después recargá el panel **Monitoreo** en Virtus. Podés pausar la recolección desde el teléfono y revocar su autorización en el equipo con `python3 -m virtus.gateway revoke ID`. `python3 -m virtus.gateway devices` lista los identificadores sin mostrar tokens.
+
+### Compilar el recolector
+
+Abrí `android/` en Android Studio o ejecutá `gradle -p android :app:assembleDebug` con JDK 17, Gradle 8.13 y Android SDK 36. El APK se genera en `android/app/build/outputs/apk/debug/app-debug.apk`. [Requisitos de compilación de Android](https://developer.android.com/build/releases/agp-8-13-0-release-notes)
+
+### Contrato de sincronización
+
+El recolector envía `POST /v1/monitoring/batches` con `Content-Type: application/json` y `Authorization: Bearer <token>`. El JSON lleva `samples` y `reports`. Cada muestra incluye `feed`, `key`, `start_ms`, `end_ms`, `observed_ms` y `subject`. Solo pasos y pulso incluyen una medición en `amount`. Cada estado lleva `feed`, `state` y `observed_ms`.
+
+El receptor confirma cantidades en una respuesta 200 después de guardar la transacción. Los registros se identifican por dispositivo, fuente y clave de origen. Una observación anterior no reemplaza una más reciente. El receptor usa 401 para tokens inválidos y 400 para lotes inválidos.
+
+La programación del agente de IA para generar o revisar planes es independiente de estos recolectores. El monitoreo sigue funcionando sin ese agente.
