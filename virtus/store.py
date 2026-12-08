@@ -80,8 +80,7 @@ def initialize():
                 bucket TEXT PRIMARY KEY, end_ms INTEGER NOT NULL
             );
             CREATE TABLE IF NOT EXISTS checkins (
-                day TEXT PRIMARY KEY, morning INTEGER, afternoon INTEGER,
-                evening INTEGER, routine TEXT NOT NULL, environment TEXT NOT NULL
+                day TEXT PRIMARY KEY, routine TEXT NOT NULL, environment TEXT NOT NULL
             );
             CREATE TABLE IF NOT EXISTS goals (
                 id TEXT PRIMARY KEY, created_day TEXT NOT NULL, title TEXT NOT NULL,

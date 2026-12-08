@@ -104,15 +104,20 @@ def new_goal(day, token):
 def render_planning(data, token, plan, message="", error=False):
     day = data["day"]
     today = data["today"] or {}
-    energy_fields = "".join(field(label, period, kind="number", value=today.get(period) or "",
-                                  required=False, extra='min="1" max="5"')
-                            for period, label in habits.PERIODS.items())
-    averages = " · ".join(f"{habits.PERIODS[period]} {average:g}/5" for period, average in data["energy"].items())
+    inferred = data["energy"]
+    periods = "".join(
+        f'<div><dt>{entry["period"]}</dt><dd>{entry["level"] or "Sin estimación"}'
+        f'<small>{entry["observed_days"]} días con actividad suficiente</small></dd></div>'
+        for entry in inferred["periods"]
+    )
+    explanation = ("Confianza baja. Señal indirecta de actividad." if inferred["confidence"] == "baja"
+                   else "Todavía faltan registros comparables en dos franjas.")
+    sources = ", ".join(inferred["sources"])
+    source_line = f"<p>Fuentes observadas · {sources}</p>" if sources else ""
     routines = ", ".join(f'{escape(item["routine"])} ({item["days"]} días)' for item in data["routines"])
     signals = ", ".join(f'{escape(item["app"])} ({item["days"]} días)' for item in data["signals"])
     stats = (
-        (f"<p><strong>Energía declarada</strong> {averages}</p>" if averages else "")
-        + (f"<p><strong>Rutinas repetidas</strong> {routines}</p>" if routines else "")
+        (f"<p><strong>Rutinas repetidas</strong> {routines}</p>" if routines else "")
         + (f"<p><strong>Aplicaciones observadas en varios días</strong> {signals}</p>" if signals else "")
         + (f'<p><strong>Entorno más reciente</strong> {escape(data["recent_checkins"][0]["environment"])}</p>'
            if data["recent_checkins"] else "")
@@ -120,7 +125,7 @@ def render_planning(data, token, plan, message="", error=False):
     goals = "".join(render_goal(goal, day, token, data["priority_id"]) for goal in data["goals"])
     status = f'<p class="notice {"error" if error else ""}" role="status">{escape(message)}</p>' if message else ""
     proposal = ""
-    if data["checkins"] >= data["required_days"] and data["priority_id"]:
+    if data["ready_to_plan"] and data["priority_id"]:
         button = "Refinar plan de esta fecha" if plan else "Generar plan para esta fecha"
         version = plan["version"] if plan else 0
         proposal = f"""
@@ -132,12 +137,14 @@ def render_planning(data, token, plan, message="", error=False):
       <section id="planificacion" class="card planning">
           <div class="card-header"><h2>Estado de Virtus</h2><span class="version">{data["phase"]}</span></div>
           {status}
-          <p>Observación inicial · {min(data["checkins"], data["required_days"])} de {data["required_days"]} días registrados.</p>
+          <p>Observación inicial · {min(data["observation_days"], data["required_days"])} de {data["required_days"]} días observados.</p>
+          <h3>Energía estimada</h3>
+          <p>{explanation}</p>
+          <dl class="energy-periods">{periods}</dl>
+          {source_line}
           {stats}
-          <details><summary>Registrar energía, rutina y entorno</summary>
+          <details><summary>Registrar rutina y entorno</summary>
             <form method="post" action="/planning">{controls(day, token, "checkin")}
-              <p>Energía de 1 (baja) a 5 (alta). Completá los momentos que ya observaste.</p>
-              <div class="energy-grid">{energy_fields}</div>
               {field("Rutina que observaste", "routine", value=today.get("routine", ""), limit=240)}
               {field("Entorno físico", "environment", value=today.get("environment", ""), limit=360,
                       hint="Lugar, objetos visibles y distracciones")}

@@ -49,7 +49,7 @@ def render_plan(plan, last_day):
         design = ""
         if habit:
             labels = {"cue": "Después de", "place": "Lugar", "setup": "Preparación",
-                      "reward": "Recompensa", "energy_period": "Franja de energía sugerida"}
+                      "reward": "Recompensa", "energy_period": "Franja sugerida según actividad"}
             design = "<dl class='habit-design'>" + "".join(
                 f'<div><dt>{label}</dt><dd>{escape(habit[key])}</dd></div>'
                 for key, label in labels.items() if habit.get(key)

@@ -83,7 +83,11 @@ input:not([type="hidden"]), select, textarea { width: 100%; padding: 9px 10px; c
 .planning .goal { border-top: 1px solid var(--line); margin-top: 14px; padding-top: 14px; }
 .planning .goal p { margin: 5px 0; overflow-wrap: anywhere; }
 .planning .text-button { justify-self: start; border: 0; padding: 2px 0; background: transparent; text-decoration: underline; cursor: pointer; color: inherit; }
-.energy-grid { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 8px; }
+.energy-periods { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 8px 12px; margin: 10px 0; }
+.energy-periods div { padding: 7px 0; border-bottom: 1px solid var(--line); }
+.energy-periods dt { font-size: .8rem; color: var(--muted); }
+.energy-periods dd { margin: 2px 0 0; font-weight: 600; }
+.energy-periods small { display: block; color: var(--muted); font-weight: 400; }
 .habit-design { margin: 8px 0 0; font-size: .85rem; }
 .habit-design dt { font-weight: 600; }
 .habit-design dd { margin: 0 0 4px; overflow-wrap: anywhere; }

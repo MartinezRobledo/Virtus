@@ -5,10 +5,9 @@ from contextlib import closing
 from datetime import date, datetime, timedelta
 from uuid import UUID
 
-from . import monitoring, store
+from . import energy, monitoring, store
 
 BASELINE_DAYS = 3
-PERIODS = {"morning": "Mañana", "afternoon": "Tarde", "evening": "Noche"}
 REVIEWS = {"done": "Lo hice", "partial": "Lo hice en parte", "missed": "No lo hice"}
 
 
@@ -28,17 +27,13 @@ def observed_day(day):
 
 def save_checkin(day, form):
     day = observed_day(day)
-    energy = [bounded_integer(form[period], 1, 5) if form.get(period) else None for period in PERIODS]
-    if all(value is None for value in energy):
-        raise ValueError("Registrá tu energía en al menos un momento del día.")
     routine = store.clean(form["routine"], 240)
     environment = store.clean(form["environment"], 360)
     with closing(store.connect()) as con, con:
         con.execute("""
-            INSERT INTO checkins VALUES (?, ?, ?, ?, ?, ?)
-            ON CONFLICT(day) DO UPDATE SET morning=excluded.morning, afternoon=excluded.afternoon,
-                evening=excluded.evening, routine=excluded.routine, environment=excluded.environment
-        """, (day, *energy, routine, environment))
+            INSERT INTO checkins (day, routine, environment) VALUES (?, ?, ?)
+            ON CONFLICT(day) DO UPDATE SET routine=excluded.routine, environment=excluded.environment
+        """, (day, routine, environment))
 
 
 def parse_measure(value):
@@ -153,7 +148,9 @@ def situation(day):
     day = store.day_key(day)
     since = max(date(1900, 1, 1), date.fromisoformat(day) - timedelta(days=13)).isoformat()
     with closing(store.connect()) as con:
-        checkins = [dict(row) for row in con.execute("SELECT * FROM checkins WHERE day<=? ORDER BY day DESC", (day,))]
+        checkins = [dict(row) for row in con.execute("""
+            SELECT day, routine, environment FROM checkins WHERE day<=? ORDER BY day DESC
+        """, (day,))]
         goals = [dict(row) for row in con.execute("""
             SELECT * FROM goals WHERE created_day<=? ORDER BY importance DESC, due IS NULL, due, created_day, id
         """, (day,))]
@@ -165,11 +162,7 @@ def situation(day):
                                  (goal["id"], day)).fetchone()
             goal["review"] = dict(review) if review else None
     recent = [item for item in checkins if item["day"] >= since]
-    energy = {}
-    for period in PERIODS:
-        ratings = [item[period] for item in recent if item[period] is not None]
-        if ratings:
-            energy[period] = round(sum(ratings) / len(ratings), 1)
+    inferred = energy.estimate(since, day)
     routines = Counter(item["routine"].strip().casefold() for item in recent)
     repeated = [{"routine": routine, "days": days} for routine, days in routines.most_common() if days >= 2][:5]
     low, end = monitoring.day_range(since, day)
@@ -185,32 +178,36 @@ def situation(day):
     signals = [{"app": app, "days": len(days)} for app, days in active_days.items() if len(days) >= 2]
     signals.sort(key=lambda item: (-item["days"], item["app"].casefold()))
     priorities = [goal for goal in goals if not goal["archived"] and not goal["reached"]]
-    if len(checkins) < BASELINE_DAYS:
+    baseline = len(set(inferred["observed_dates"]) | {item["day"] for item in checkins})
+    has_plan = bool(store.get_plan(day) or store.last_plan_day(day))
+    ready = baseline >= BASELINE_DAYS or has_plan
+    if not ready:
         phase = "Conocimiento inicial"
     elif not priorities and any(goal["reached"] and not goal["archived"] for goal in goals):
         phase = "Objetivos alcanzados"
     elif not priorities:
         phase = "Definición de objetivos"
-    elif not (store.get_plan(day) or store.last_plan_day(day)):
+    elif not has_plan:
         phase = "Planificación inicial"
     else:
         phase = "Seguimiento y refinamiento"
     return {"day": day, "phase": phase, "checkins": len(checkins), "required_days": BASELINE_DAYS,
+            "observation_days": baseline, "ready_to_plan": ready,
             "today": checkins[0] if checkins and checkins[0]["day"] == day else None,
-            "recent_checkins": recent, "energy": energy, "routines": repeated, "signals": signals[:5],
+            "recent_checkins": recent, "energy": inferred, "routines": repeated, "signals": signals[:5],
             "goals": goals, "priority_id": priorities[0]["id"] if priorities else None}
 
 
 def propose_plan(day, expected_version):
     data = situation(day)
-    if data["checkins"] < BASELINE_DAYS:
-        raise ValueError(f"Completá {BASELINE_DAYS} días de observación para generar el plan inicial.")
+    if not data["ready_to_plan"]:
+        raise ValueError(f"Hacen falta {BASELINE_DAYS} días de observación para generar el plan inicial.")
     selected = next((goal for goal in data["goals"] if goal["id"] == data["priority_id"]), None)
     if selected is None:
         raise ValueError("Registrá un objetivo medible activo antes de generar un plan.")
     review = selected["review"]
     minutes = 1 if review and review["outcome"] in {"partial", "missed"} else 2
-    preferred = max(data["energy"], key=data["energy"].get) if data["energy"] else None
+    preferred = data["energy"]["preferred_period"]
     environment = data["recent_checkins"][0]["environment"][:140] if data["recent_checkins"] else ""
     focus = "Probá un inicio de dos minutos al terminar tu rutina."
     if environment:
@@ -220,5 +217,5 @@ def propose_plan(day, expected_version):
         focus = f"{detail} Última revisión: {review['note'][:175]}"
     item = {"title": selected["action"], "minutes": minutes, "goal": selected["title"],
             "habit": {"goal_id": selected["id"], "cue": selected["cue"], "place": selected["place"], "setup": selected["setup"],
-                      "reward": selected["reward"], "energy_period": PERIODS.get(preferred)}}
+                      "reward": selected["reward"], "energy_period": preferred}}
     return store.publish_plan(day, focus, [item], expected_version)

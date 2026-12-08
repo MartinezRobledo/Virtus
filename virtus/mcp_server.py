@@ -17,7 +17,7 @@ class HabitDetails(BaseModel):
     place: str = Field(min_length=1, max_length=90)
     setup: str = Field(min_length=1, max_length=220)
     reward: str = Field(min_length=1, max_length=120)
-    energy_period: Literal["Mañana", "Tarde", "Noche"] | None = None
+    energy_period: Literal["Madrugada", "Mañana", "Tarde", "Noche"] | None = None
     goal_id: str | None = Field(default=None, max_length=40)
 
 
@@ -32,7 +32,7 @@ class PlanItem(BaseModel):
 
 @server.tool(annotations=read_only)
 def get_planning_context(day: str) -> dict[str, Any]:
-    """Lee la fase, energía declarada, rutinas, entorno, prioridades y evidencias de una fecha."""
+    """Lee la fase, energía estimada y sus fuentes, rutinas, entorno, prioridades y evidencias."""
     return habits.situation(day)
 
 
@@ -99,6 +99,7 @@ def get_agent_instructions() -> dict[str, Any]:
         "timezone": str(store.ZONE), "today": store.now().date().isoformat(),
         "instructions": [
             "Consultá get_planning_context antes de planificar. Durante conocimiento inicial, anotá patrones y pedí que la persona los confirme.",
+            "Tratá la energía estimada como una señal indirecta. Dejá la franja flexible cuando falten registros comparables.",
             "Consultá el resumen de monitoreo. Usá get_monitoring_samples para revisar la evidencia necesaria.",
             "Priorizá los objetivos pendientes por importancia declarada, luego por fecha deseada. Proponé una acción pequeña junto a una rutina existente, con lugar, cambio físico y recompensa.",
             "Usá la revisión anterior para mantener lo que funcionó o reducir la fricción. La actividad medida puede orientar la conversación y el logro de un objetivo requiere la evidencia registrada.",

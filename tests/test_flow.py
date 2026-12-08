@@ -4,7 +4,7 @@ import html
 import re
 import sys
 import unittest
-from datetime import timedelta
+from datetime import date, datetime, time, timedelta
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from threading import Thread
@@ -17,7 +17,7 @@ from uuid import uuid4
 from mcp import ClientSession, StdioServerParameters
 from mcp.client.stdio import stdio_client
 
-from virtus import habits, store
+from virtus import habits, monitoring, store
 from virtus.web import Handler, LocalServer
 
 
@@ -50,9 +50,31 @@ class VirtusFlow(unittest.TestCase):
             submit("plan", version=0)
         self.assertEqual(blocked.exception.code, 422)
         for day in (initial, yesterday, current):
-            page = submit("checkin", day, morning=2, afternoon=5, evening=3 if day != current else "",
-                          routine="Preparar café", environment="Libro en la mesa")
+            page = submit("checkin", day, routine="Preparar café", environment="Libro en la mesa")
         self.assertIn("Definición de objetivos", page)
+        self.assertIn("Sin estimación", page)
+        self.assertNotIn('name="morning"', page)
+        _, phone_token = monitoring.pair("Android de prueba")
+        for day in (initial, yesterday):
+            actual_day = date.fromisoformat(day)
+
+            def reading(hour, minutes, feed, subject):
+                start = int(datetime.combine(actual_day, time(hour), store.ZONE).timestamp() * 1000)
+                end = start + minutes * 60_000
+                return {"key": f"{day}-{hour}", "feed": feed, "subject": subject,
+                        "start_ms": start, "end_ms": end, "observed_ms": end}
+
+            monitoring.write_desktop([
+                reading(8, 20, "desktop_idle", "not-afk"),
+                reading(14, 60, "desktop_idle", "not-afk"),
+                reading(20, 90, "desktop_idle", "afk"),
+            ], [])
+            monitoring.ingest(phone_token, {"samples": [reading(8, 20, "android_apps", "com.example.app")], "reports": []})
+        inferred = habits.situation(current)["energy"]
+        self.assertEqual(inferred["confidence"], "baja")
+        self.assertEqual(inferred["preferred_period"], "Tarde")
+        levels = {item["period"]: item["level"] for item in inferred["periods"]}
+        self.assertEqual(levels, {"Madrugada": None, "Mañana": "Baja", "Tarde": "Alta", "Noche": None})
         goal = dict(title="Leer el libro", reason="Terminar un libro que elegí", importance=5,
                     unit="páginas", baseline=0, target=100, criterion="Anotar la última página leída",
                     cue="Después del café", place="Mesa del comedor", habit_action="Leer la primera línea",
