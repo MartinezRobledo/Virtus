@@ -1,6 +1,13 @@
 # Virtus
 
-Primera versión local de una app personal de mejora continua basada en Kaizen. Conserva las notas, las actividades y las versiones del plan en SQLite. La interfaz y el servidor MCP usan la misma base de datos.
+Virtus es una app personal que combina Hábitos Atómicos con el ciclo Kaizen. Conserva las notas, las observaciones, los objetivos, la evidencia y las versiones del plan en SQLite. La interfaz y el servidor MCP usan la misma base de datos.
+
+## Diagnóstico, planificación y revisión
+
+1. En **Estado de Virtus**, registrá tres días de observación. Incluí la energía que percibiste a la mañana, tarde y noche, una rutina y el entorno físico. Virtus muestra promedios de energía declarada, rutinas repetidas y aplicaciones observadas en varios días.
+2. Definí un objetivo con unidad, punto de partida, meta y criterio de comprobación. Virtus ordena los objetivos activos pendientes por importancia y luego por la fecha deseada más próxima. Sin fecha deseada, el objetivo queda detrás de otros con la misma importancia y fecha indicada.
+3. Definí una acción mínima, una rutina que le sirva de señal, un lugar, una preparación física y una recompensa. Generá el plan y revisá el resultado después de probarlo. Al refinarlo, Virtus mantiene lo que funcionó o acorta el inicio si hubo dificultades. Cada publicación conserva su versión anterior. [Hábitos Atómicos](https://jamesclear.com/habit-guide) · [Ciclo Kaizen](https://www.lean.org/lexicon-terms/pdca/)
+4. Registrá una medición y su evidencia. Virtus considera alcanzada la meta en la primera fecha cuyo valor cruza el umbral. A partir de mediciones en dos días distintos, proyecta una fecha si el ritmo observado se acerca a la meta. La proyección cambia con las mediciones posteriores.
 
 ## Abrir la app
 
@@ -53,6 +60,7 @@ Configurá el cliente para lanzar el servidor por **stdio** con el ejecutable ab
 | `get_agent_instructions` | Fecha local, zona horaria y pautas de planificación. |
 | `get_activity_history` | Actividades y notas en un rango de fechas inclusivo. |
 | `get_pending_context` | Notas pendientes de un rango de fechas. |
+| `get_planning_context` | Fase, energía, rutinas, entorno, objetivos ordenados, estimaciones y evidencias. |
 | `save_activity` | Guarda una actividad. Usá el mismo `event_id` al reintentar el mismo registro. |
 | `mark_context_processed` | Marca una nota como procesada. |
 | `get_daily_plan` | Lee el plan vigente de una fecha o, si se indica, una versión anterior. |
@@ -70,7 +78,11 @@ Las pruebas usan bases temporales. Verifican que un cliente MCP publique y revis
 
 ## Alcance de esta versión
 
-El registro manual y el monitoreo automático alimentan el ciclo de lectura y publicación del plan. El widget de voz, los objetivos y experimentos como entidades propias y la ejecución programada del agente quedan pendientes. El servidor MCP funciona con clientes locales compatibles con stdio. La integración programada con ChatGPT sigue pendiente de validación.
+El registro manual, las notas de voz y el monitoreo automático alimentan el diagnóstico y el plan. El panel permite generar y refinar un plan básico a partir de las observaciones y revisiones. El servidor MCP funciona con clientes locales compatibles con stdio. La ejecución programada con ChatGPT queda pendiente.
+
+## Flujo de Git
+
+El desarrollo se integra en `develop`. Abrí ramas `feature/*` desde `develop` y revisalas antes de integrarlas. Las ramas `release/*` salen de `develop` y pasan a `main` y `develop` al publicar una versión. Las correcciones urgentes salen de `main` como `hotfix/*` y se integran en ambas ramas.
 
 ## Monitoreo automático
 
@@ -135,6 +147,10 @@ Usá `http://127.0.0.1:8767` durante la prueba. La sincronización por este mét
 
 En la app **Virtus · Recolector**, pegá el token y concedé acceso de uso y los permisos de Health Connect que quieras habilitar. Tocá **Guardar y sincronizar**, después recargá el panel **Monitoreo** en Virtus. Podés pausar la recolección desde el teléfono y revocar su autorización en el equipo con `python3 -m virtus.gateway revoke ID`. `python3 -m virtus.gateway devices` lista los identificadores sin mostrar tokens.
 
+### Widget para notas de voz
+
+Actualizá primero el receptor y después el APK. En la pantalla de inicio de Android, mantené pulsado un espacio libre, abrí **Widgets** y agregá **Virtus · Nota de voz**. Tocá **Dictar nota**, revisá la transcripción y guardala. El recolector guarda el texto en su cola local y reintenta el envío. La nota aparece como contexto pendiente en Virtus. La transcripción usa el servicio de reconocimiento que ofrece Android y solicita el modo sin conexión cuando está disponible. Virtus envía el texto confirmado. [Reconocimiento de voz en Android](https://developer.android.com/reference/android/speech/RecognizerIntent)
+
 ### Compilar el recolector
 
 Abrí `android/` en Android Studio o ejecutá `gradle -p android :app:assembleDebug` con JDK 17, Gradle 8.13 y Android SDK 36. El APK se genera en `android/app/build/outputs/apk/debug/app-debug.apk`. [Requisitos de compilación de Android](https://developer.android.com/build/releases/agp-8-13-0-release-notes)
@@ -142,6 +158,8 @@ Abrí `android/` en Android Studio o ejecutá `gradle -p android :app:assembleDe
 ### Contrato de sincronización
 
 El recolector envía `POST /v1/monitoring/batches` con `Content-Type: application/json` y `Authorization: Bearer <token>`. El JSON lleva `samples` y `reports`. Cada muestra incluye `feed`, `key`, `start_ms`, `end_ms`, `observed_ms` y `subject`. Solo pasos y pulso incluyen una medición en `amount`. Cada estado lleva `feed`, `state` y `observed_ms`.
+
+Un lote puede incluir `notes` con hasta 25 notas de voz transcritas. Cada nota lleva `id` (UUID canónico), `day` (fecha local AAAA-MM-DD) y `body` (hasta 2000 caracteres). El recolector conserva el mismo identificador al reintentar. La respuesta agrega el número de `notes` confirmadas si el cliente incluyó ese campo. Todo el lote se guarda en la misma transacción. Un reintento idéntico tiene éxito y un identificador reutilizado con otro contenido se rechaza con 400.
 
 El receptor confirma cantidades en una respuesta 200 después de guardar la transacción. Los registros se identifican por dispositivo, fuente y clave de origen. Una observación anterior no reemplaza una más reciente. El receptor usa 401 para tokens inválidos y 400 para lotes inválidos.
 

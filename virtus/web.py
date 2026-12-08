@@ -9,7 +9,7 @@ from pathlib import Path
 from urllib.parse import parse_qs, urlsplit
 from uuid import uuid4
 
-from . import monitoring, store
+from . import habits, monitoring, planning_web, store
 
 CSS = Path(__file__).with_name("style.css")
 DAYS = ("lunes", "martes", "miércoles", "jueves", "viernes", "sábado", "domingo")
@@ -31,7 +31,7 @@ def render_plan(plan, last_day):
             <div class="empty">
                 <span class="empty-mark" aria-hidden="true">◎</span>
                 <h3>Aún no hay un plan publicado</h3>
-                <p>Cuando tu agente publique un plan para esta fecha, vas a verlo acá.</p>
+                <p>Podés generarlo desde Estado de Virtus, una vez completado el diagnóstico inicial.</p>
                 {last_plan}
             </div>
         """
@@ -45,10 +45,19 @@ def render_plan(plan, last_day):
             details.append(escape(item["goal"]))
         metadata = f'<small>{" · ".join(details)}</small>' if details else ""
         status = item["status"]
+        habit = item.get("habit")
+        design = ""
+        if habit:
+            labels = {"cue": "Después de", "place": "Lugar", "setup": "Preparación",
+                      "reward": "Recompensa", "energy_period": "Franja de energía sugerida"}
+            design = "<dl class='habit-design'>" + "".join(
+                f'<div><dt>{label}</dt><dd>{escape(habit[key])}</dd></div>'
+                for key, label in labels.items() if habit.get(key)
+            ) + "</dl>"
         rows.append(f"""
             <li class="plan-item">
                 <span class="hour">{hour}</span>
-                <div class="description"><strong>{escape(item["title"])}</strong>{metadata}</div>
+                <div class="description"><strong>{escape(item["title"])}</strong>{metadata}{design}</div>
                 <span class="status {status}">{store.STATUSES[status]}</span>
             </li>
         """)
@@ -62,6 +71,8 @@ def render_history(records):
     for entry in records:
         if entry["kind"] == "context":
             kind = "Contexto procesado" if entry["processed_at"] else "Contexto pendiente"
+            if entry["source"] == "voice":
+                kind += " · Voz"
         else:
             kind = "Actividad · Agente" if entry["source"] == "agent" else "Actividad · Manual"
         stamp = datetime.fromisoformat(entry["created_at"]).astimezone(store.ZONE).strftime("%d/%m · %H:%M")
@@ -127,15 +138,25 @@ def render_monitoring(day, current):
     return "".join(groups)
 
 
-def dashboard(day, token, *, notice="", error="", body="", kind="activity", entry_id=None):
+def dashboard(day, token, *, notice="", error="", body="", kind="activity", entry_id=None,
+              planning_message="", planning_error=False):
     current = store.now()
     today = current.date()
     day_string = day.isoformat()
     plan = store.get_plan(day_string)
+    planning = habits.situation(day_string)
     last_day = store.last_plan_day(day_string) if plan is None else None
     records = store.entries(day_string, day_string)
     pending = store.pending_count()
-    items = plan["items"] if plan else []
+    reviews = {goal["id"]: goal["review"] for goal in planning["goals"]
+               if goal["review"] and goal["review"]["day"] == day_string}
+    items = []
+    if plan:
+        for item in plan["items"]:
+            review = reviews.get((item.get("habit") or {}).get("goal_id"))
+            status = {"done": "observed", "missed": "skipped"}.get(review["outcome"]) if review else None
+            items.append({**item, "status": status} if status else item)
+        plan = {**plan, "items": items}
     observed = sum(item["status"] == "observed" for item in items)
     inferred = sum(item["status"] == "inferred" for item in items)
     timed = [item for item in items if item["time"] and item["status"] == "unknown"]
@@ -169,7 +190,7 @@ def dashboard(day, token, *, notice="", error="", body="", kind="activity", entr
     <div class="shell bar-inner">
         <a class="brand" href="/" aria-label="Virtus, volver a hoy"><span class="logo" aria-hidden="true">V</span>Virtus</a>
         <nav aria-label="Secciones">
-            <a href="#plan">Plan</a><a href="#progreso">Progreso</a><a href="#monitoreo">Monitoreo</a><a href="#historial">Historial</a>
+            <a href="#planificacion">Estado y objetivos</a><a href="#plan">Plan</a><a href="#monitoreo">Monitoreo</a><a href="#historial">Historial</a>
         </nav>
         <a class="button bar-action" href="#registro">＋ Registrar</a>
     </div>
@@ -187,6 +208,7 @@ def dashboard(day, token, *, notice="", error="", body="", kind="activity", entr
     </section>
     <div class="layout">
         <div class="column">
+            {planning_web.render_planning(planning, token, plan, planning_message, planning_error)}
             <section id="plan" class="card">
                 <div class="card-header"><h2>Plan diario</h2>{plan_version}</div>
                 {render_plan(plan, last_day)}
@@ -283,14 +305,15 @@ class Handler(BaseHTTPRequestHandler):
                 self.send_content("Fecha inválida.", "text/plain; charset=utf-8", 400)
                 return
             notice = "Registro guardado." if query.get("saved") == ["1"] else ""
-            self.send_content(dashboard(day, self.server.csrf, notice=notice))
+            planning_message = "Cambio guardado." if query.get("planning") == ["1"] else ""
+            self.send_content(dashboard(day, self.server.csrf, notice=notice, planning_message=planning_message))
         else:
             self.send_content("Página inexistente.", "text/plain; charset=utf-8", 404)
 
     def do_POST(self):
         if not self.valid_host():
             return
-        if self.path != "/entries":
+        if self.path not in {"/entries", "/planning"}:
             self.send_content("Página inexistente.", "text/plain; charset=utf-8", 404)
             return
         try:
@@ -298,7 +321,7 @@ class Handler(BaseHTTPRequestHandler):
             if not 1 <= size <= 32768 or self.headers.get_content_type() != "application/x-www-form-urlencoded":
                 raise ValueError
             form = {key: values[0] for key, values in parse_qs(
-                self.rfile.read(size).decode("ascii"), keep_blank_values=True, max_num_fields=8,
+                self.rfile.read(size).decode("ascii"), keep_blank_values=True, max_num_fields=24,
             ).items()}
         except (ValueError, UnicodeError):
             self.send_content("Formulario inválido.", "text/plain; charset=utf-8", 400)
@@ -312,6 +335,9 @@ class Handler(BaseHTTPRequestHandler):
         except (KeyError, ValueError):
             self.send_content("Fecha inválida.", "text/plain; charset=utf-8", 400)
             return
+        if self.path == "/planning":
+            self.save_planning(day, form)
+            return
         entry_id, kind, body = (form.get(key, "") for key in ("entry_id", "kind", "body"))
         try:
             store.save_entry(entry_id, kind, body, day.isoformat(), "manual")
@@ -320,6 +346,27 @@ class Handler(BaseHTTPRequestHandler):
                                         kind=kind, entry_id=entry_id), status=422)
             return
         self.send_content("", status=303, location=f"/?day={day}&saved=1#registro")
+
+    def save_planning(self, day, form):
+        action = form.get("action")
+        saves = {"checkin": habits.save_checkin, "goal": habits.save_goal, "priority": habits.set_priority,
+                 "evidence": habits.save_evidence, "review": habits.save_review}
+        try:
+            if action in saves:
+                saves[action](day.isoformat(), form)
+            elif action in {"archive", "restore"}:
+                habits.set_archived(form["goal_id"], action == "archive")
+            elif action == "plan":
+                habits.propose_plan(day.isoformat(), int(form["version"]))
+            else:
+                raise ValueError("Operación de planificación desconocida.")
+        except (ValueError, KeyError) as error:
+            message = str(error) if isinstance(error, ValueError) else "Completá los datos del formulario."
+            self.send_content(dashboard(day, self.server.csrf, planning_message=message,
+                                        planning_error=True), status=422)
+        else:
+            anchor = "plan" if action == "plan" else "planificacion"
+            self.send_content("", status=303, location=f"/?day={day}&planning=1#{anchor}")
 
 
 def main():

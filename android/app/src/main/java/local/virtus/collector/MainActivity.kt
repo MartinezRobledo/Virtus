@@ -80,6 +80,7 @@ class MainActivity : ComponentActivity() {
         }
         status = text("", 15)
         page.addView(status)
+        page.button("Dictar una nota") { startActivity(Intent(this, VoiceActivity::class.java)) }
         page.button("Privacidad") { startActivity(Intent(this, PrivacyActivity::class.java)) }
         setContentView(ScrollView(this).apply { addView(page) })
         updateStatus()
@@ -160,7 +161,7 @@ class PrivacyActivity : ComponentActivity() {
     }
 }
 
-private fun ComponentActivity.panel() = LinearLayout(this).apply {
+internal fun ComponentActivity.panel() = LinearLayout(this).apply {
     orientation = LinearLayout.VERTICAL
     val padding = (20 * resources.displayMetrics.density).toInt()
     val safeTop = resources.getIdentifier("status_bar_height", "dimen", "android")
@@ -170,7 +171,7 @@ private fun ComponentActivity.panel() = LinearLayout(this).apply {
     setFitsSystemWindows(true)
 }
 
-private fun ComponentActivity.text(value: String, size: Int) = TextView(this).apply {
+internal fun ComponentActivity.text(value: String, size: Int) = TextView(this).apply {
     text = value
     textSize = size.toFloat()
     setTextColor(Color.rgb(36, 68, 53))

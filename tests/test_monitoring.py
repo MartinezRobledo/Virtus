@@ -156,10 +156,12 @@ class MonitoringFlow(unittest.TestCase):
         server_context.load_cert_chain(cert, key)
         client_context = ssl.create_default_context(cafile=str(cert))
         with listening(gateway.Gateway, gateway.Handler, server_context) as url:
-            def send(samples, reports=(), credential=None):
-                request = Request(url + gateway.PATH, data=json.dumps({
-                    "samples": samples, "reports": list(reports),
-                }).encode(), headers={"Authorization": "Bearer " + (credential or token),
+            def send(samples, reports=(), credential=None, notes=None):
+                body = {"samples": samples, "reports": list(reports)}
+                if notes is not None:
+                    body["notes"] = notes
+                request = Request(url + gateway.PATH, data=json.dumps(body).encode(),
+                                  headers={"Authorization": "Bearer " + (credential or token),
                                       "Content-Type": "application/json"})
                 with urlopen(request, context=client_context, timeout=5) as response:
                     return json.load(response)
@@ -183,6 +185,15 @@ class MonitoringFlow(unittest.TestCase):
             self.assertEqual([(row["amount"], row["device"]) for row in samples], [(60, device)])
             send([], [{**state, "state": "empty", "observed_ms": self.now + 2}])
             self.assertEqual(monitoring.source_status()[0]["last_data_ms"], self.now)
+            note = {"id": "185d297e-33c8-4767-89dc-7f9478375830", "day": self.day, "body": "Por voz"}
+            for _ in range(2):
+                self.assertEqual(send([], notes=[note]), {"samples": 0, "reports": 0, "notes": 1})
+            notes = store.entries(self.day, self.day, pending=True)
+            self.assertEqual([(entry["source"], entry["body"]) for entry in notes], [("voice", "Por voz")])
+            with self.assertRaises(HTTPError) as error:
+                send([{**sample, "key": "rollback"}], notes=[{**note, "body": "Texto en conflicto"}])
+            self.assertEqual(error.exception.code, 400)
+            self.assertEqual(len(monitoring.read_samples(self.day, self.day)), 1)
             self.assertTrue(monitoring.revoke(device))
             with self.assertRaises(HTTPError) as error:
                 send([sample])

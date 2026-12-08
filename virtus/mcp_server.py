@@ -5,11 +5,20 @@ from mcp.server.fastmcp import FastMCP
 from mcp.types import ToolAnnotations
 from pydantic import BaseModel, Field
 
-from . import monitoring, store
+from . import habits, monitoring, store
 
 server = FastMCP("Virtus")
 read_only = ToolAnnotations(readOnlyHint=True)
 write = ToolAnnotations(destructiveHint=False, idempotentHint=True, openWorldHint=False)
+
+
+class HabitDetails(BaseModel):
+    cue: str = Field(min_length=1, max_length=90)
+    place: str = Field(min_length=1, max_length=90)
+    setup: str = Field(min_length=1, max_length=220)
+    reward: str = Field(min_length=1, max_length=120)
+    energy_period: Literal["Mañana", "Tarde", "Noche"] | None = None
+    goal_id: str | None = Field(default=None, max_length=40)
 
 
 class PlanItem(BaseModel):
@@ -18,6 +27,13 @@ class PlanItem(BaseModel):
     minutes: int | None = Field(default=None, ge=1, le=1440)
     status: Literal["unknown", "observed", "inferred", "skipped"] = "unknown"
     goal: str | None = Field(default=None, max_length=160)
+    habit: HabitDetails | None = None
+
+
+@server.tool(annotations=read_only)
+def get_planning_context(day: str) -> dict[str, Any]:
+    """Lee la fase, energía declarada, rutinas, entorno, prioridades y evidencias de una fecha."""
+    return habits.situation(day)
 
 
 @server.tool(annotations=read_only)
@@ -82,9 +98,10 @@ def get_agent_instructions() -> dict[str, Any]:
     return {
         "timezone": str(store.ZONE), "today": store.now().date().isoformat(),
         "instructions": [
-            "Leé la actividad y el contexto antes de planificar.",
+            "Consultá get_planning_context antes de planificar. Durante conocimiento inicial, anotá patrones y pedí que la persona los confirme.",
             "Consultá el resumen de monitoreo. Usá get_monitoring_samples para revisar la evidencia necesaria.",
-            "Proponé un cambio pequeño y repetible vinculado con un objetivo.",
+            "Priorizá los objetivos pendientes por importancia declarada, luego por fecha deseada. Proponé una acción pequeña junto a una rutina existente, con lugar, cambio físico y recompensa.",
+            "Usá la revisión anterior para mantener lo que funcionó o reducir la fricción. La actividad medida puede orientar la conversación y el logro de un objetivo requiere la evidencia registrada.",
             "Asigná el estado unknown a cualquier actividad cuyo cumplimiento no puedas estimar.",
             "Separá evidencia observada de inferencias y usá las desviaciones para ajustar el plan.",
             "Consultá la versión vigente antes de publicar una revisión.",

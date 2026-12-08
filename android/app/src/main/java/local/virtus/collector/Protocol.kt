@@ -75,7 +75,9 @@ internal data class Settings(
     }
 }
 
-internal data class Outbound(val id: String, val isReport: Boolean, val data: String)
+internal enum class OutboundKind(val code: Int) { SAMPLE(0), REPORT(1), NOTE(2) }
+
+internal data class Outbound(val id: String, val kind: OutboundKind, val data: String)
 
 internal class Outbox(context: Context) : SQLiteOpenHelper(context, "monitoring.sqlite3", null, 1) {
     override fun onCreate(db: SQLiteDatabase) {
@@ -92,12 +94,13 @@ internal class Outbox(context: Context) : SQLiteOpenHelper(context, "monitoring.
         db.beginTransaction()
         try {
             for (entry in batch) {
-                db.insertWithOnConflict("outbox", null, ContentValues().apply {
+                val row = db.insertWithOnConflict("outbox", null, ContentValues().apply {
                     put("connection", connection)
                     put("id", entry.id)
-                    put("report", entry.isReport)
+                    put("report", entry.kind.code)
                     put("payload", entry.data)
                 }, SQLiteDatabase.CONFLICT_REPLACE)
+                check(row != -1L) { "No se pudo guardar el registro en el teléfono." }
             }
             db.setTransactionSuccessful()
         } finally {
@@ -111,7 +114,10 @@ internal class Outbox(context: Context) : SQLiteOpenHelper(context, "monitoring.
     ).use { cursor ->
         buildList {
             while (cursor.moveToNext()) {
-                add(Outbound(cursor.getString(0), cursor.getInt(1) == 1, cursor.getString(2)))
+                val kind = OutboundKind.entries.first { it.code == cursor.getInt(1) }
+                // The old column keeps 0 and 1 for samples and reports.
+                add(Outbound(cursor.getString(0), kind, cursor.getString(2)))
+                if (first().kind == OutboundKind.NOTE && size == 25) break
             }
         }
     }
@@ -137,21 +143,33 @@ internal fun sample(
     val payload = JSONObject().put("feed", feed).put("key", key)
         .put("start_ms", start).put("end_ms", end).put("observed_ms", observed)
         .put("subject", subject.take(253)).put("amount", amount ?: JSONObject.NULL)
-    return Outbound("$feed:$key", false, payload.toString())
+    return Outbound("$feed:$key", OutboundKind.SAMPLE, payload.toString())
 }
 
 internal fun report(feed: String, state: String, observed: Long): Outbound {
     val payload = JSONObject().put("feed", feed).put("state", state).put("observed_ms", observed)
-    return Outbound("report:$feed", true, payload.toString())
+    return Outbound("report:$feed", OutboundKind.REPORT, payload.toString())
 }
+
+internal fun voiceNote(id: String, day: String, body: String): Outbound =
+    Outbound("note:$id", OutboundKind.NOTE, JSONObject().put("id", id)
+        .put("day", day).put("body", body).toString())
 
 internal fun transmit(settings: Settings, batch: List<Outbound>) {
     val samples = JSONArray()
     val reports = JSONArray()
+    val notes = JSONArray()
     for (entry in batch) {
-        (if (entry.isReport) reports else samples).put(JSONObject(entry.data))
+        val column = when (entry.kind) {
+            OutboundKind.SAMPLE -> samples
+            OutboundKind.REPORT -> reports
+            OutboundKind.NOTE -> notes
+        }
+        column.put(JSONObject(entry.data))
     }
-    val body = JSONObject().put("samples", samples).put("reports", reports).toString().toByteArray()
+    val payload = JSONObject().put("samples", samples).put("reports", reports)
+    if (notes.length() > 0) payload.put("notes", notes)
+    val body = payload.toString().toByteArray()
     val connection = settings.endpoint.openConnection(Proxy.NO_PROXY) as HttpURLConnection
     try {
         if (connection is HttpsURLConnection && settings.certificate.isNotEmpty()) {
@@ -179,7 +197,8 @@ internal fun transmit(settings: Settings, batch: List<Outbound>) {
         val status = connection.responseCode
         if (status != 200) throw IOException("El servidor respondió HTTP $status.")
         val result = connection.inputStream.bufferedReader().use { JSONObject(it.readText()) }
-        if (result.optInt("samples", -1) != samples.length() || result.optInt("reports", -1) != reports.length()) {
+        if (result.optInt("samples", -1) != samples.length() || result.optInt("reports", -1) != reports.length() ||
+            (notes.length() > 0 && result.optInt("notes", -1) != notes.length())) {
             throw IOException("El servidor no confirmó el lote completo.")
         }
     } finally {

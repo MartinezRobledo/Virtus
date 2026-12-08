@@ -4,6 +4,7 @@ import html
 import re
 import sys
 import unittest
+from datetime import timedelta
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from threading import Thread
@@ -11,15 +12,73 @@ from unittest.mock import patch
 from urllib.error import HTTPError
 from urllib.parse import urlencode
 from urllib.request import Request, urlopen
+from uuid import uuid4
 
 from mcp import ClientSession, StdioServerParameters
 from mcp.client.stdio import stdio_client
 
-from virtus import store
+from virtus import habits, store
 from virtus.web import Handler, LocalServer
 
 
 class VirtusFlow(unittest.TestCase):
+    def test_habit_diagnosis_plan_review_projection_and_achievement(self):
+        with TemporaryDirectory() as directory, patch.object(store, "DB", Path(directory) / "virtus.sqlite3"):
+            store.initialize()
+            with LocalServer(("127.0.0.1", 0), Handler) as http:
+                worker = Thread(target=http.serve_forever, daemon=True)
+                worker.start()
+                try:
+                    self.run_habit_flow(f"http://127.0.0.1:{http.server_port}", http.csrf)
+                finally:
+                    http.shutdown()
+                    worker.join()
+
+    def run_habit_flow(self, url, token):
+        today = store.now().date()
+        current = today.isoformat()
+        initial = (today - timedelta(days=2)).isoformat()
+        yesterday = (today - timedelta(days=1)).isoformat()
+        goal_id = str(uuid4())
+
+        def submit(action, day=current, **fields):
+            form = urlencode(dict(csrf=token, action=action, day=day, **fields)).encode()
+            with urlopen(Request(f"{url}/planning", data=form), timeout=5) as response:
+                return response.read().decode()
+
+        with self.assertRaises(HTTPError) as blocked:
+            submit("plan", version=0)
+        self.assertEqual(blocked.exception.code, 422)
+        for day in (initial, yesterday, current):
+            page = submit("checkin", day, morning=2, afternoon=5, evening=3 if day != current else "",
+                          routine="Preparar café", environment="Libro en la mesa")
+        self.assertIn("Definición de objetivos", page)
+        goal = dict(title="Leer el libro", reason="Terminar un libro que elegí", importance=5,
+                    unit="páginas", baseline=0, target=100, criterion="Anotar la última página leída",
+                    cue="Después del café", place="Mesa del comedor", habit_action="Leer la primera línea",
+                    setup="Dejar el libro abierto", reward="Marcar el avance en el calendario")
+        page = submit("goal", initial, goal_id=goal_id, **goal)
+        self.assertIn("Prioridad actual", page)
+        page = submit("plan", version=0)
+        self.assertIn("Seguimiento y refinamiento", page)
+        self.assertIn("Dejar el libro abierto", page)
+        self.assertIn("Leer la primera línea", page)
+        self.assertEqual(store.get_plan(current)["items"][0]["habit"]["energy_period"], "Tarde")
+        submit("review", goal_id=goal_id, outcome="missed", review="Llegué tarde")
+        page = submit("plan", version=1)
+        self.assertIn("Reducí el inicio a un minuto", page)
+        self.assertIn("Llegué tarde", page)
+        self.assertEqual(store.get_plan(current, 1)["items"][0]["minutes"], 2)
+        self.assertEqual(store.get_plan(current, 2)["items"][0]["minutes"], 1)
+        submit("evidence", initial, goal_id=goal_id, value=10, evidence="Marcador en página 10")
+        page = submit("evidence", yesterday, goal_id=goal_id, value=40, evidence="Marcador en página 40")
+        forecast = (today + timedelta(days=1)).isoformat()
+        self.assertIn(f"Fecha estimada {forecast}", page)
+        self.assertIsNone(habits.situation(current)["goals"][0]["reached"])
+        page = submit("evidence", goal_id=goal_id, value=100, evidence="Terminé la última página")
+        self.assertIn(f"Alcanzado el {current}", page)
+        self.assertIn("Objetivos alcanzados", page)
+
     def test_web_entry_and_versioned_mcp_plan(self):
         with TemporaryDirectory() as directory, patch.object(store, "DB", Path(directory) / "virtus.sqlite3"):
             store.initialize()
@@ -63,6 +122,7 @@ class VirtusFlow(unittest.TestCase):
             self.assertEqual((await session.initialize()).serverInfo.name, "Virtus")
             tools = {tool.name for tool in (await session.list_tools()).tools}
             self.assertIn("publish_daily_plan", tools)
+            self.assertIn("get_planning_context", tools)
 
             async def call(name, args):
                 result = await session.call_tool(name, args)

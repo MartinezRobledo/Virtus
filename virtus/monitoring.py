@@ -5,6 +5,7 @@ import secrets
 from contextlib import closing
 from datetime import date, datetime, time, timedelta
 from urllib.parse import urlsplit
+from uuid import UUID
 
 from . import store
 
@@ -155,8 +156,23 @@ def ingest(token, payload):
         if row is None:
             raise PermissionError("Token inválido.")
         samples, reports = validate_batch(payload, PHONE_FEEDS)
+        notes = payload.get("notes", [])
+        if not isinstance(notes, list) or len(notes) > 25:
+            raise ValueError("El lote admite hasta 25 notas de voz.")
+        seen = set()
+        for note in notes:
+            if not isinstance(note, dict) or any(not isinstance(note.get(key), str) for key in ("id", "day", "body")):
+                raise ValueError("Nota de voz inválida.")
+            note_id = note["id"]
+            if str(UUID(note_id)) != note_id or note_id in seen:
+                raise ValueError("Identificador de nota inválido o repetido.")
+            seen.add(note_id)
+            store.write_entry(con, f'voice:{row["id"]}:{note_id}', "context", note["body"], note["day"], "voice")
         write(con, row["id"], samples, reports)
-    return {"samples": len(samples), "reports": len(reports)}
+    result = {"samples": len(samples), "reports": len(reports)}
+    if "notes" in payload:
+        result["notes"] = len(notes)
+    return result
 
 
 def cursor(bucket):

@@ -15,6 +15,13 @@
 
     <application android:label="Virtus · Recolector" android:allowBackup="false"
         android:networkSecurityConfig="@xml/network_security_config" android:theme="@android:style/Theme.Material.Light.NoActionBar">
+        <receiver android:name=".VoiceWidget" android:exported="false" android:label="@string/voice_widget">
+            <intent-filter>
+                <action android:name="android.appwidget.action.APPWIDGET_UPDATE" />
+            </intent-filter>
+            <meta-data android:name="android.appwidget.provider" android:resource="@xml/voice_widget" />
+        </receiver>
+        <activity android:name=".VoiceActivity" android:exported="false" android:windowSoftInputMode="adjustResize" />
         <activity android:name=".MainActivity" android:exported="true" android:windowSoftInputMode="adjustResize">
             <intent-filter>
                 <action android:name="android.intent.action.MAIN" />

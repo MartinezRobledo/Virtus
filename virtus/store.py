@@ -79,24 +79,47 @@ def initialize():
             CREATE TABLE IF NOT EXISTS monitor_cursors (
                 bucket TEXT PRIMARY KEY, end_ms INTEGER NOT NULL
             );
+            CREATE TABLE IF NOT EXISTS checkins (
+                day TEXT PRIMARY KEY, morning INTEGER, afternoon INTEGER,
+                evening INTEGER, routine TEXT NOT NULL, environment TEXT NOT NULL
+            );
+            CREATE TABLE IF NOT EXISTS goals (
+                id TEXT PRIMARY KEY, created_day TEXT NOT NULL, title TEXT NOT NULL,
+                reason TEXT NOT NULL, importance INTEGER NOT NULL, due TEXT,
+                unit TEXT NOT NULL, baseline REAL NOT NULL, target REAL NOT NULL, criterion TEXT NOT NULL,
+                cue TEXT NOT NULL, place TEXT NOT NULL, action TEXT NOT NULL,
+                setup TEXT NOT NULL, reward TEXT NOT NULL, archived INTEGER NOT NULL DEFAULT 0
+            );
+            CREATE TABLE IF NOT EXISTS goal_evidence (
+                goal_id TEXT NOT NULL REFERENCES goals(id), day TEXT NOT NULL, value REAL NOT NULL,
+                note TEXT NOT NULL, PRIMARY KEY(goal_id, day)
+            );
+            CREATE TABLE IF NOT EXISTS habit_reviews (
+                goal_id TEXT NOT NULL REFERENCES goals(id), day TEXT NOT NULL, outcome TEXT NOT NULL,
+                note TEXT NOT NULL, PRIMARY KEY(goal_id, day)
+            );
         """)
 
 
 def save_entry(entry_id, kind, body, day, source):
+    with closing(connect()) as con, con:
+        return write_entry(con, entry_id, kind, body, day, source)
+
+
+def write_entry(con, entry_id, kind, body, day, source):
     entry_id = clean(entry_id, 100)
     day = day_key(day)
     body = clean(body, 2000)
     if kind not in {"activity", "context"}:
         raise ValueError("Elegí actividad o contexto.")
-    with closing(connect()) as con, con:
-        con.execute("""
-            INSERT INTO entries (id, kind, body, day, created_at, source)
-            VALUES (?, ?, ?, ?, ?, ?) ON CONFLICT(id) DO NOTHING
-        """, (entry_id, kind, body, day, now().isoformat(timespec="seconds"), source))
-        entry = dict(con.execute("SELECT * FROM entries WHERE id = ?", (entry_id,)).fetchone())
-        if (entry["kind"], entry["body"], entry["day"], entry["source"]) != (kind, body, day, source):
-            raise ValueError("Ese identificador ya corresponde a otro registro.")
-        return entry
+    con.execute("""
+        INSERT INTO entries (id, kind, body, day, created_at, source)
+        VALUES (?, ?, ?, ?, ?, ?) ON CONFLICT(id) DO NOTHING
+    """, (entry_id, kind, body, day, now().isoformat(timespec="seconds"), source))
+    entry = dict(con.execute("SELECT * FROM entries WHERE id = ?", (entry_id,)).fetchone())
+    if (entry["kind"], entry["body"], entry["day"], entry["source"]) != (kind, body, day, source):
+        raise ValueError("Ese identificador ya corresponde a otro registro.")
+    return entry
 
 
 def entries(start, end, limit=100, pending=False):
@@ -168,13 +191,24 @@ def publish_plan(day, focus, items, expected_version):
         status = item.get("status", "unknown")
         if status not in STATUSES:
             raise ValueError("Estado de actividad desconocido.")
-        normalized.append({
+        record = {
             "title": clean(item["title"], 160),
             "time": hour,
             "minutes": minutes,
             "status": status,
             "goal": clean(item["goal"], 160) if item.get("goal") else None,
-        })
+        }
+        if item.get("habit"):
+            details = item["habit"]
+            record["habit"] = {
+                key: clean(details[key], limit)
+                for key, limit in (("cue", 90), ("place", 90), ("setup", 220), ("reward", 120))
+            }
+            if details.get("energy_period"):
+                record["habit"]["energy_period"] = clean(details["energy_period"], 32)
+            if details.get("goal_id"):
+                record["habit"]["goal_id"] = clean(details["goal_id"], 40)
+        normalized.append(record)
     normalized.sort(key=lambda item: item["time"] or "24:00")
     with closing(connect()) as con, con:
         con.execute("BEGIN IMMEDIATE")
