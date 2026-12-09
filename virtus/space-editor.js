@@ -426,6 +426,23 @@
         };
     }
 
+    function translateRoom(room) {
+        const otherRooms = model.rooms.filter(other => other.id !== room.id);
+        const origin = room.outline.map(point => point.slice());
+        const objects = model.objects.filter(item => {
+            const reference = byObjectId(item.support_id) || item;
+            return inside(origin, reference.position, true)
+                && !otherRooms.some(other => inside(other.outline, reference.position, true));
+        }).map(item => ({item, position: item.position.slice()}));
+        const [left, top, right, bottom] = bounds(origin.concat(objects.map(({position}) => position)));
+        return (x, y) => {
+            const dx = limit(x, -3000 - left, 3000 - right);
+            const dy = limit(y, -3000 - top, 3000 - bottom);
+            room.outline = origin.map(([a, b]) => [a + dx, b + dy]);
+            for (const {item, position: [a, b, z]} of objects) item.position = [a + dx, b + dy, z];
+        };
+    }
+
     function wallPlacement(item, [x, y]) {
         let nearest = null;
         for (const room of visibleRooms()) {
@@ -475,11 +492,14 @@
         }
         for (const handle of handles.children) {
             const {kind, vertex} = handle.dataset;
+            const movingRoom = kind === "move-room";
+            const extent = movingRoom ? bounds(item.outline) : null;
             const points = kind === "vertex" ? [item.outline[Number(vertex)]]
+                : movingRoom ? [[(extent[0] + extent[2]) / 2, (extent[1] + extent[3]) / 2]]
                 : projectFootprint(item, kind === "resize" ? [[1, 1], [.5, .5]]
                     : kind === "rotate" ? [[.5, 0], [.5, .5]] : [[0, 1], [.5, .5]]);
             let [x, y] = projection.forward(...points[0]);
-            if (kind !== "vertex") {
+            if (points.length > 1) {
                 const [cx, cy] = projection.forward(...points[1]);
                 const offset = (kind === "rotate" ? 27 : 19) * floorCanvas.width / floorCanvas.clientWidth;
                 const length = Math.hypot(x - cx, y - cy) || 1;
@@ -499,6 +519,7 @@
         if (!enabled) return;
         if (isRoom(item)) {
             item.outline.forEach((_, index) => addHandle("vertex", String(index + 1), `Mover vértice ${index + 1}`, index));
+            addHandle("move-room", "✥", "Mover ambiente");
         } else {
             addHandle("resize", "↘", "Cambiar ancho y profundidad");
             addHandle("rotate", "↻", "Girar objeto");
@@ -518,11 +539,12 @@
         if (vertex !== undefined) handle.dataset.vertex = vertex;
         handle.addEventListener("pointerdown", event => {
             event.preventDefault();
-            handle.focus();
+            handle.focus({preventScroll: true});
             const item = selected();
             const projection = makeProjection(floorCanvas, floorBounds, 24);
             const start = pointer(event, floorCanvas);
-            const origin = isRoom(item) ? item.outline[vertex].slice() : item.position.slice();
+            const translate = kind === "move-room" ? translateRoom(item) : null;
+            const origin = kind === "vertex" ? item.outline[vertex].slice() : item.position?.slice();
             const size = item.size?.slice();
             const rotation = item.rotation;
             const localStart = size && localPoint(item, projection.back(...start));
@@ -530,7 +552,11 @@
             handle.setPointerCapture(event.pointerId);
             const move = current => {
                 const [x, y] = pointer(current, floorCanvas);
-                if (kind === "vertex") {
+                if (translate) {
+                    const step = current.shiftKey ? grid : 1;
+                    translate(Math.round((x - start[0]) / (projection.scale * step)) * step,
+                              Math.round((y - start[1]) / (projection.scale * step)) * step);
+                } else if (kind === "vertex") {
                     item.outline[vertex] = [snap(origin[0] + (x - start[0]) / projection.scale),
                                             snap(origin[1] + (y - start[1]) / projection.scale)];
                 } else if (kind === "rotate") {
@@ -560,7 +586,10 @@
             if (!direction) return;
             event.preventDefault();
             const item = selected(), follow = followSurface(item), horizontal = /Left|Right/.test(event.key);
-            if (kind === "vertex") {
+            if (kind === "move-room") {
+                const step = direction * (event.shiftKey ? grid : 5);
+                translateRoom(item)(horizontal ? step : 0, horizontal ? 0 : step);
+            } else if (kind === "vertex") {
                 const point = item.outline[vertex], axis = horizontal ? 0 : 1;
                 point[axis] = limit(point[axis] + direction * grid, -3000, 3000);
             } else if (kind === "rotate") {
@@ -626,6 +655,13 @@
         syncInspector();
         refreshHandles();
         draw();
+        if (state.mode === "select") setStatus(selectionHint());
+    }
+
+    function selectionHint() {
+        return isRoom(selected())
+            ? "Arrastrá ✥ para mover el ambiente con sus objetos, o un vértice para ajustar el contorno."
+            : "Seleccioná un elemento. Arrastrá sus controles para cambiar las medidas o el giro.";
     }
 
     function syncRoomPicker() {
@@ -636,9 +672,9 @@
         picker.disabled = model.rooms.length === 0;
     }
 
-    function showRoom(id, editRoom = false) {
+    function showRoom(id, selection = null) {
         state.room = id;
-        state.selected = editRoom ? id : null;
+        state.selected = selection;
         state.margin = 0;
         try {
             sessionStorage.setItem(roomViewKey, id);
@@ -658,7 +694,7 @@
         while (model.rooms.some(room => room.label === label)) label = `${base} ${number++}`;
         const item = {id: makeId(), type, label, outline, height: 250};
         model.rooms.push(item);
-        showRoom(item.id, true);
+        showRoom(item.id, item.id);
         setStatus(`${label} agregado. Ajustá las esquinas o colocá objetos en el ambiente.`);
     }
 
@@ -671,7 +707,7 @@
             : mode === "support" ? "Tocá un punto sobre la mesa, el escritorio o la repisa. Esc cancela."
             : mode === "place" && wallObject ? "Tocá cerca de una pared para alinear el objeto."
             : mode === "place" ? "Tocá el lugar del objeto en el plano."
-            : "Seleccioná un elemento. Arrastrá sus controles para cambiar las medidas o el giro.");
+            : selectionHint());
         refreshHandles();
         draw();
     }
@@ -805,7 +841,7 @@
             event.target.value = state.room;
             return setStatus("Cerrá o cancelá el contorno antes de cambiar de ambiente.");
         }
-        showRoom(event.target.value);
+        showRoom(event.target.value, event.target.value ? null : state.room);
     };
     byId("default-room").onclick = () => {
         if (model.rooms.length >= 24) return setStatus("El plano admite hasta 24 ambientes.");
