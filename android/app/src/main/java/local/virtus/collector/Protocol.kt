@@ -75,7 +75,7 @@ internal data class Settings(
     }
 }
 
-internal enum class OutboundKind(val code: Int) { SAMPLE(0), REPORT(1), NOTE(2) }
+internal enum class OutboundKind(val code: Int) { SAMPLE(0), REPORT(1), NOTE(2), ROUTE(3) }
 
 internal data class Outbound(val id: String, val kind: OutboundKind, val data: String)
 
@@ -115,8 +115,10 @@ internal class Outbox(context: Context) : SQLiteOpenHelper(context, "monitoring.
         buildList {
             while (cursor.moveToNext()) {
                 val kind = OutboundKind.entries.first { it.code == cursor.getInt(1) }
+                if (isNotEmpty() && first().kind == OutboundKind.ROUTE && kind != OutboundKind.ROUTE) break
                 // The old column keeps 0 and 1 for samples and reports.
                 add(Outbound(cursor.getString(0), kind, cursor.getString(2)))
+                if (first().kind == OutboundKind.ROUTE && size == 3) break
                 if (first().kind == OutboundKind.NOTE && size == 25) break
             }
         }
@@ -159,16 +161,19 @@ internal fun transmit(settings: Settings, batch: List<Outbound>) {
     val samples = JSONArray()
     val reports = JSONArray()
     val notes = JSONArray()
+    val routes = JSONArray()
     for (entry in batch) {
         val column = when (entry.kind) {
             OutboundKind.SAMPLE -> samples
             OutboundKind.REPORT -> reports
             OutboundKind.NOTE -> notes
+            OutboundKind.ROUTE -> routes
         }
         column.put(JSONObject(entry.data))
     }
     val payload = JSONObject().put("samples", samples).put("reports", reports)
     if (notes.length() > 0) payload.put("notes", notes)
+    if (routes.length() > 0) payload.put("routes", routes)
     val body = payload.toString().toByteArray()
     val connection = settings.endpoint.openConnection(Proxy.NO_PROXY) as HttpURLConnection
     try {
@@ -198,7 +203,8 @@ internal fun transmit(settings: Settings, batch: List<Outbound>) {
         if (status != 200) throw IOException("El servidor respondió HTTP $status.")
         val result = connection.inputStream.bufferedReader().use { JSONObject(it.readText()) }
         if (result.optInt("samples", -1) != samples.length() || result.optInt("reports", -1) != reports.length() ||
-            (notes.length() > 0 && result.optInt("notes", -1) != notes.length())) {
+            (notes.length() > 0 && result.optInt("notes", -1) != notes.length()) ||
+            (routes.length() > 0 && result.optInt("routes", -1) != routes.length())) {
             throw IOException("El servidor no confirmó el lote completo.")
         }
     } finally {

@@ -76,6 +76,12 @@ def initialize():
                 last_data_ms INTEGER,
                 PRIMARY KEY (device, feed)
             );
+            CREATE TABLE IF NOT EXISTS exercise_routes (
+                device TEXT NOT NULL REFERENCES monitor_devices(id), route_key TEXT NOT NULL,
+                start_ms INTEGER NOT NULL, end_ms INTEGER NOT NULL, observed_ms INTEGER NOT NULL,
+                title TEXT NOT NULL, points TEXT NOT NULL, PRIMARY KEY (device, route_key)
+            );
+            CREATE INDEX IF NOT EXISTS exercise_routes_time ON exercise_routes(end_ms, start_ms);
             CREATE TABLE IF NOT EXISTS monitor_cursors (
                 bucket TEXT PRIMARY KEY, end_ms INTEGER NOT NULL
             );
@@ -220,6 +226,9 @@ def publish_plan(day, focus, items, expected_version):
             }
             if details.get("energy_period"):
                 record["habit"]["energy_period"] = clean(details["energy_period"], 32)
+            for field in ("stage", "experiment_started", "reviewed_through"):
+                if details.get(field):
+                    record["habit"][field] = clean(details[field], 32)
             if details.get("goal_id"):
                 record["habit"]["goal_id"] = clean(details["goal_id"], 40)
         normalized.append(record)

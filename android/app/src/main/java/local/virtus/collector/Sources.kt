@@ -10,6 +10,8 @@ import androidx.health.connect.client.HealthConnectFeatures
 import androidx.health.connect.client.permission.HealthPermission
 import androidx.health.connect.client.records.ExerciseSessionRecord
 import androidx.health.connect.client.records.HeartRateRecord
+import androidx.health.connect.client.records.HeartRateVariabilityRmssdRecord
+import androidx.health.connect.client.records.RestingHeartRateRecord
 import androidx.health.connect.client.records.Record
 import androidx.health.connect.client.records.SleepSessionRecord
 import androidx.health.connect.client.records.StepsRecord
@@ -26,6 +28,8 @@ internal val healthTypes = mapOf(
     "health_sleep" to SleepSessionRecord::class,
     "health_exercise" to ExerciseSessionRecord::class,
     "health_heart" to HeartRateRecord::class,
+    "health_resting_heart" to RestingHeartRateRecord::class,
+    "health_hrv" to HeartRateVariabilityRmssdRecord::class,
 )
 internal const val backgroundPermission = HealthPermission.PERMISSION_READ_HEALTH_DATA_IN_BACKGROUND
 
@@ -110,6 +114,13 @@ internal suspend fun health(
             try {
                 val rows = when (feed) {
                     "health_steps", "health_heart" -> aggregate(client, settings, first, today, now, feed, origins)
+                    "health_resting_heart" -> records<RestingHeartRateRecord>(client, range, origins).mapNotNull {
+                        vital(feed, it.metadata.id, it.metadata.dataOrigin.packageName, it.time, now, it.beatsPerMinute)
+                    }
+                    "health_hrv" -> records<HeartRateVariabilityRmssdRecord>(client, range, origins).mapNotNull {
+                        vital(feed, it.metadata.id, it.metadata.dataOrigin.packageName,
+                            it.time, now, it.heartRateVariabilityMillis)
+                    }
                     "health_sleep" -> records<SleepSessionRecord>(client, range, origins).mapNotNull {
                         interval(feed, it.metadata.id, it.metadata.dataOrigin.packageName,
                             it.startTime, it.endTime, now)
@@ -184,4 +195,13 @@ private fun interval(
     if (boundedEnd.toEpochMilli() <= start.toEpochMilli() || boundedEnd.epochSecond - start.epochSecond > 7 * 86400)
         return null
     return sample(feed, hash(id), start.toEpochMilli(), boundedEnd.toEpochMilli(), subject, now.toEpochMilli())
+}
+
+private fun vital(
+    feed: String, id: String, origin: String, time: Instant, now: Instant, amount: Number,
+): Outbound? {
+    val start = time.toEpochMilli()
+    val observed = now.toEpochMilli()
+    if (start >= observed) return null
+    return sample(feed, hash(id), start, start + 1, origin, observed, amount)
 }

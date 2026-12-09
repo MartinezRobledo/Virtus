@@ -162,3 +162,37 @@ textarea { resize: vertical; min-height: 72px; }
 @media (max-width: 800px) {
     .spatial-grid { grid-template-columns: 1fr; }
 }
+
+.coverage { overflow-x: auto; }
+.coverage table { width: 100%; border-collapse: collapse; font-size: .82rem; }
+.coverage th, .coverage td { padding: .45rem .55rem; border-bottom: 1px solid var(--line, #ddd); white-space: nowrap; }
+.coverage th[scope="row"] { text-align: left; }
+.coverage td { text-align: center; }
+.coverage .has-data { color: var(--accent, #277353); }
+
+.about { padding: clamp(36px, 7vw, 88px) 0 52px; display: grid; gap: 24px; }
+.about-intro { max-width: 780px; padding-bottom: 12px; }
+.about-intro > p { max-width: 62ch; color: var(--muted); font-size: clamp(1rem, 2vw, 1.23rem); margin: 20px 0; line-height: 1.55; }
+.about-intro nav { flex-wrap: wrap; gap: .65rem 1.5rem; }
+.method { padding: clamp(19px, 4vw, 38px); display: grid; gap: 18px; }
+.method h2 { font-size: clamp(1.8rem, 3.2vw, 2.6rem); }
+.method p { line-height: 1.55; max-width: 78ch; }
+.method-kaizen { background: #f0f4eb; }
+.law-grid, .pdca { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 12px; }
+.law-grid article, .pdca li { padding: 16px; border: 1px solid #d4ddd0; border-radius: 10px; background: #fffefa; }
+.law-grid p, .pdca span, .trial-notes p { font-size: .91rem; margin-top: .45rem; }
+.pdca { list-style: none; counter-reset: cycle; margin: 0; padding: 0; }
+.pdca li { counter-increment: cycle; }
+.pdca li::before { content: counter(cycle); display: grid; place-items: center; width: 27px; height: 27px;
+    background: #315745; border-radius: 50%; color: white; font-size: .84rem; margin-bottom: 8px; }
+.pdca span { display: block; line-height: 1.5; }
+.about-source a { color: var(--green); font-size: .87rem; text-decoration: underline; text-underline-offset: 3px; }
+.about-chart { margin: 0; padding: 14px; background: #f7f8f2; border: 1px solid var(--line); border-radius: 11px; }
+.about-chart svg { width: 100%; display: block; }
+.about-chart figcaption { padding: 4px 10px; font-size: .86rem; color: var(--muted); }
+.trial-notes details, .route-card { border-top: 1px solid var(--line); padding: 10px 0; }
+.trial-notes summary, .route-card summary { cursor: pointer; font-weight: 650; }
+.route-sketch { width: 100%; display: block; margin: 9px 0; background: #edf2e9; border-radius: 8px; }
+.route-card p { font-size: .85rem; color: var(--muted); }
+@media (max-width: 780px) { .law-grid, .pdca { grid-template-columns: repeat(2, minmax(0, 1fr)); } }
+@media (max-width: 430px) { .law-grid, .pdca { grid-template-columns: 1fr; } }

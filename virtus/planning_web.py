@@ -1,5 +1,6 @@
 """Presentación del diagnóstico, objetivos y revisión del hábito."""
 from html import escape
+from datetime import date
 from uuid import uuid4
 
 from . import habits, monitoring
@@ -16,6 +17,7 @@ def controls(day, token, action, goal_id=None):
 
 def render_goal(goal, day, token):
     priority = f'<span class="version">Orden {goal["priority"]}</span>' if goal.get("priority") else ""
+    reason = f'<p>{escape(goal["priority_reason"])}</p>' if priority else ""
     numbers = ""
     if goal["unit"]:
         parts = []
@@ -25,8 +27,10 @@ def render_goal(goal, day, token):
                 parts.append(f"{label} {value:g} {goal['unit']}")
         numbers = f"<p>{' · '.join(escape(part) for part in parts)}</p>"
     due = f'<p>Fecha expresada en el objetivo · {goal["due"]}</p>' if goal["due"] else ""
+    basis = goal["estimate_basis"]
     date_info = (f'<p>Alcanzado el {goal["reached"]}, según los datos registrados.</p>' if goal["reached"]
-                 else (f'<p>Fecha estimada · {goal["estimate"]}, si se mantiene el ritmo observado.</p>'
+                 else (f'<p>Fecha estimada · {goal["estimate"]}, si se mantiene el ritmo de {basis["days"]} días '
+                       f'con evidencia hasta el {basis["latest_day"]}.</p>'
                        if goal["estimate"] else '<p>Fecha estimada · pendiente de una tendencia medible.</p>'))
     inferred = "<p>Meta inicial estimada a partir de la actividad observada.</p>" if goal["automatic_target"] else ""
     readings = "".join(f'<li>{entry["day"]} · {entry["value"]:g} {escape(goal["unit"])}</li>'
@@ -54,7 +58,7 @@ def render_goal(goal, day, token):
       <article class="goal">
         <h3>{escape(goal["title"])} {priority}</h3>
         <p><strong>{"Archivado" if goal["archived"] else goal["status"]}</strong></p>
-        {numbers}{due}{inferred}<p>{escape(goal["criterion"])}</p>{date_info}{readings}{recent}{review}
+        {reason}{numbers}{due}{inferred}<p>{escape(goal["criterion"])}</p>{date_info}{readings}{recent}{review}
         <form method="post" action="/planning">{controls(day, token, archive_action, goal["id"])}
           <button class="text-button" type="submit">{archive_label}</button>
         </form>
@@ -73,6 +77,16 @@ def render_planning(data, token, plan, message="", error=False):
                    else "Todavía faltan registros comparables en dos franjas.")
     sources = ", ".join(inferred["sources"])
     source_line = f"<p>Fuentes observadas · {sources}</p>" if sources else ""
+    signals = []
+    for item in inferred["recovery"]:
+        comparison = (f'valor habitual {item["usual"]:g} {item["unit"]} en {item["days"]} días'
+                      if item["usual"] is not None else "registrando valores para tu referencia personal")
+        signals.append(f'<li>{item["label"]} · {item["value"]:g} {item["unit"]} · {comparison}'
+                       f'<small>{escape(item["source"])}</small></li>')
+    recovery = ("<details open><summary>Descanso y recuperación de esta fecha</summary>"
+                f'<ul>{"".join(signals)}</ul></details>') if signals else ""
+    if inferred["recovery_caution"]:
+        recovery += "<p>Dos o más señales se apartaron de tu referencia. La estimación de hoy es más conservadora.</p>"
     routines = "".join(
         f'<li><strong>{escape(item["label"])}</strong> · {item["period"]} · {item["days"]} días '
         f'<small>{monitoring.FEEDS[item["feed"]][0]}</small></li>'
@@ -91,16 +105,32 @@ def render_planning(data, token, plan, message="", error=False):
           <button class="button primary" type="submit">{button}</button>
           </form>"""
     environment = data["space"]
+    days = data["coverage"]
+    headings = "".join(f'<th scope="col">{date.fromisoformat(item["day"]):%d/%m}</th>' for item in days)
+    coverage_rows = []
+    for feed, (label, _) in monitoring.FEEDS.items():
+        cells = "".join('<td class="has-data" aria-label="Con mediciones">●</td>' if feed in item["feeds"]
+                        else '<td aria-label="Sin mediciones">–</td>' for item in days)
+        coverage_rows.append(f'<tr><th scope="row">{label}</th>{cells}</tr>')
     return f"""
       <section id="planificacion" class="card planning">
           <div class="card-header"><h2>Estado de Virtus</h2><span class="version">{data["phase"]}</span></div>
           {status}
           <p>{escape(data["observation_message"])}</p>
           <p>Actividad registrada · {data["observation_days"]} de {data["required_days"]} días mínimos.</p>
+          <details><summary>Cobertura de los últimos {len(days)} días</summary>
+            <p>● Con mediciones · – Sin registros disponibles</p>
+            <div class="coverage" tabindex="0" aria-label="Cobertura por fecha y fuente">
+              <table><thead><tr><th scope="col">Fuente</th>{headings}</tr></thead>
+                <tbody>{"".join(coverage_rows)}</tbody></table>
+            </div>
+            <p><a href="#monitoreo">Ver estado actual de los conectores</a></p>
+          </details>
           <h3>Energía estimada</h3>
           <p>{explanation}</p>
           <dl class="energy-periods">{periods}</dl>
           {source_line}
+          {recovery}
           <details><summary>Rutinas observadas por los conectores</summary>{routine_summary}</details>
           <p><a class="button" href="/entorno">Editar entorno 3D</a> · {environment["rooms"]} ambientes y {environment["objects"]} objetos</p>
           <h3>Objetivos y prioridades</h3>
@@ -111,5 +141,6 @@ def render_planning(data, token, plan, message="", error=False):
             </label>
             <button class="button" type="submit">Agregar objetivo</button>
           </form>
+          <p>Los primeros planes prueban distintas configuraciones. El esfuerzo empieza a subir de forma gradual cuando la rutina se sostiene.</p>
           {goals}{proposal}
       </section>"""

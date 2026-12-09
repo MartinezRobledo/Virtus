@@ -6,7 +6,7 @@ from contextlib import closing
 from datetime import date, datetime, timedelta
 from uuid import UUID
 
-from . import energy, goal_metrics, monitoring, spaces, store
+from . import adaptation, energy, goal_metrics, monitoring, routes, spaces, store
 
 BASELINE_DAYS = 3
 REVIEWS = {"done": "Lo hice", "partial": "Lo hice en parte", "missed": "No lo hice"}
@@ -167,6 +167,13 @@ def situation(day):
                                    goal["created_day"], goal["id"]))
     for index, goal in enumerate(pending, start=1):
         goal["priority"] = index
+        if goal["due"]:
+            reason = f"Fecha indicada: {goal['due']}. Entre fechas iguales, pesan la evidencia y la antigüedad."
+        elif goal["feed"]:
+            reason = "Hay un indicador disponible. Entre objetivos equivalentes, tiene prioridad el más antiguo."
+        else:
+            reason = "Falta una señal que permita verificar el resultado. El orden se basa en la antigüedad."
+        goal["priority_reason"] = reason
     progress = observation(day)
     has_plan = bool(store.get_plan(day) or store.last_plan_day(day))
     if not progress["ready_to_plan"]:
@@ -182,6 +189,7 @@ def situation(day):
     shape = spaces.latest()
     return {"day": day, "phase": phase, **progress, "energy": inferred, "routines": routines,
             "space": {"version": shape["version"], "rooms": len(shape["rooms"]), "objects": len(shape["objects"])},
+            "coverage": monitoring.daily_coverage(day), "recurring_arrivals": routes.recurring_arrivals(day),
             "goals": pending + [goal for goal in goals if "priority" not in goal],
             "priority_id": pending[0]["id"] if pending else None}
 
@@ -204,12 +212,17 @@ def propose_plan(day, expected_version):
     elif goal["feed"] == "screen":
         action, object_types = "Preparar el bloque de uso de la aplicación", {"desk", "corner_desk", "corner_desk_right", "computer"}
     elif re.search(r"\b(lectura|leer|libros?)\b", text):
-        action, object_types = "Abrir el libro y leer la primera línea", {"book", "shelf"}
+        action, object_types = "Abrir el libro y leer la primera línea", {"book", "shelf", "armchair"}
     else:
         action, object_types = "Dedicar dos minutos a un primer paso del objetivo", set()
     layout = spaces.spatial_context()
-    chosen = next((item for item in layout["objects"] if item["type"] in object_types and item["room_ids"]), None)
-    room = next((room["label"] for room in layout["rooms"] if chosen and room["id"] in chosen["room_ids"]), None)
+    rooms = {room["id"]: room["label"] for room in layout["rooms"]}
+    places = []
+    for obj in layout["objects"]:
+        if obj["type"] in object_types and obj["room_ids"]:
+            room = next(label for room_id, label in rooms.items() if room_id in obj["room_ids"])
+            places.append({"place": room, "setup": f'Dejá {obj["label"]} preparado en {room}.'})
+    room = places[0]["place"] if places else None
     cue = "Al comenzar una franja disponible"
     if preferred:
         cue = f"Al comenzar la franja de {preferred.lower()}"
@@ -217,17 +230,18 @@ def propose_plan(day, expected_version):
                    if item["period"] == preferred and item["feed"] in {"android_apps", "desktop_apps"}), None)
     if anchor:
         cue = f'Al terminar de usar {anchor["label"][:60]}'
-    setup = f"Dejá {chosen['label']} preparado en {room}." if chosen else "Dejá a mano lo necesario para la primera acción."
+    setup = places[0]["setup"] if places else "Dejá a mano lo necesario para la primera acción."
     if not preferred and not room:
         cue = "Al comenzar el próximo bloque disponible"
-    review = goal["review"]
-    minutes = 1 if review and review["outcome"] in {"partial", "missed"} else 2
-    focus = "Probá una acción mínima vinculada con el objetivo actual."
-    if review:
-        detail = "Reducí el inicio a un minuto." if minutes == 1 else "Repetí lo que funcionó."
-        focus = f"{detail} Última revisión: {review['note'][:175]}"
     title = goal["title"] if len(goal["title"]) <= 160 else goal["title"][:159].rstrip() + "…"
-    item = {"title": action, "minutes": minutes, "goal": title,
-            "habit": {"goal_id": goal["id"], "cue": cue, "place": room or "Lugar por identificar en el plano",
-                      "setup": setup, "reward": "Marcá el cierre con una pausa breve.", "energy_period": preferred}}
+    initial = {"title": action, "minutes": 2, "goal": title,
+               "habit": {"goal_id": goal["id"], "cue": cue, "place": room or "Lugar por identificar en el plano",
+                         "setup": setup, "reward": "Marcá el cierre con una pausa breve.", "energy_period": preferred}}
+    alternatives = [
+        item["period"] for item in data["energy"]["periods"]
+        if item["level"] in {"Alta", "Media"} and item["period"] != preferred
+    ] if goal["feed"] != "health_sleep" else []
+    item, focus = adaptation.decide(day, goal, initial, alternatives, places)
+    if data["energy"]["recovery_caution"] and item["habit"]["stage"] == "Ajuste inicial":
+        focus = (focus + " Tené en cuenta el descanso de hoy al hacer la prueba.")[:280]
     return store.publish_plan(day, focus, [item], expected_version)

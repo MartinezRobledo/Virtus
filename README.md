@@ -175,3 +175,7 @@ Un lote puede incluir `notes` con hasta 25 notas de voz transcritas. Cada nota l
 El receptor confirma cantidades en una respuesta 200 después de guardar la transacción. Los registros se identifican por dispositivo, fuente y clave de origen. Una observación anterior no reemplaza una más reciente. El receptor usa 401 para tokens inválidos y 400 para lotes inválidos.
 
 La programación del agente de IA para generar o revisar planes es independiente de estos recolectores. El monitoreo sigue funcionando sin ese agente.
+
+El receptor acepta además `health_resting_heart` (latidos por minuto) y `health_hrv` (RMSSD en milisegundos) en los mismos arreglos `samples` y `reports`. Las muestras puntuales usan un intervalo de un milisegundo y preservan el origen de Health Connect. Para compartir un recorrido, el recolector puede adjuntar `routes` a un lote autenticado. Cada recorrido lleva `key`, `start_ms`, `end_ms`, `observed_ms`, `title` y `points` (pares de latitud y longitud ordenados). El receptor acepta hasta tres recorridos por lote y hasta 800 puntos por recorrido. Confirma la cantidad en el campo `routes` cuando se recibe dicho arreglo y usa la clave por dispositivo para deduplicar reintentos.
+
+Actualizá el receptor antes de instalar el recolector 0.4. En el Motorola podés iniciar y terminar una grabación GPS desde Virtus Recolector o elegir un entrenamiento para compartir su recorrido desde Health Connect. El panel dibuja los recorridos localmente y muestra zonas de llegada repetidas a partir de recorridos ya compartidos.

@@ -116,7 +116,8 @@ def assess(goal, through, since, rows, apps):
     default = {"feed": feed, "target": target, "due": due.isoformat() if due else None, "baseline": None,
                "current": None, "reached": None, "estimate": None, "unit": None,
                "criterion": "Hace falta identificar un resultado que los conectores puedan medir.",
-               "status": "Sin indicador verificable", "automatic_target": False, "evidence": []}
+               "status": "Sin indicador verificable", "automatic_target": False, "evidence": [],
+               "subject": subject, "estimate_basis": None, "direction": None}
     if feed is None:
         return default
     unit, origin = METRICS[feed]
@@ -158,8 +159,9 @@ def assess(goal, through, since, rows, apps):
             reached = day.isoformat()
             break
     projected = None
-    if target is not None and not reached and len(evaluation) >= 2:
-        first, last = evaluation[0], evaluation[-1]
+    forecast = [item for item in evaluation if item[0] >= cutoff - timedelta(days=13)]
+    if target is not None and not reached and len(forecast) >= 2 and forecast[-1][0] >= cutoff - timedelta(days=2):
+        first, last = forecast[0], forecast[-1]
         rate = direction * (last[1] - first[1]) / (last[0] - first[0]).days
         remaining = direction * (target - last[1])
         if remaining <= 0 and last_good == last[0]:
@@ -173,4 +175,6 @@ def assess(goal, through, since, rows, apps):
     return {**default, "unit": unit, "target": target, "baseline": baseline,
             "current": relevant[-1][1] if relevant else None, "criterion": criteria, "status": status,
             "reached": reached, "estimate": projected.isoformat() if projected else None,
-            "automatic_target": automatic, "evidence": evidence}
+            "automatic_target": automatic, "evidence": evidence, "direction": direction,
+            "estimate_basis": ({"days": len(forecast), "latest_day": forecast[-1][0].isoformat()}
+                               if projected else None)}

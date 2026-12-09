@@ -10,7 +10,7 @@ from pathlib import Path
 from urllib.parse import parse_qs, urlsplit
 from uuid import uuid4
 
-from . import habits, monitoring, planning_web, space_web, spaces, store
+from . import about_web, habits, monitoring, planning_web, route_web, space_web, spaces, store
 
 CSS = Path(__file__).with_name("style.css")
 SPACE_JS = Path(__file__).with_name("space-editor.js")
@@ -51,7 +51,7 @@ def render_plan(plan, last_day):
         design = ""
         if habit:
             labels = {"cue": "Después de", "place": "Lugar", "setup": "Preparación",
-                      "reward": "Recompensa", "energy_period": "Franja sugerida según actividad"}
+                      "reward": "Recompensa", "stage": "Etapa del plan", "energy_period": "Franja sugerida según actividad"}
             design = "<dl class='habit-design'>" + "".join(
                 f'<div><dt>{label}</dt><dd>{escape(habit[key])}</dd></div>'
                 for key, label in labels.items() if habit.get(key)
@@ -92,7 +92,9 @@ def measurement_label(row):
     if row["unit"] == "steps":
         return f"{int(amount):,} pasos".replace(",", ".")
     if row["unit"] == "bpm":
-        return f"{amount:.0f} lpm promedio"
+        return f"{amount:.0f} lpm" if row["feed"] == "health_resting_heart" else f"{amount:.0f} lpm promedio"
+    if row["unit"] == "ms":
+        return f"{amount:.1f} ms (RMSSD)"
     hours, remainder = divmod(int(amount), 3600)
     minutes, seconds = divmod(remainder, 60)
     if hours:
@@ -108,16 +110,23 @@ def render_monitoring(day, current):
     for source in sources:
         key = source["feed"]
         devices[source["device"]] = source["name"]
-        checked = datetime.fromtimestamp(source["received_ms"] / 1000, store.ZONE)
-        waited = (current.timestamp() - checked.timestamp()) / 60
         desktop = key in monitoring.DESKTOP_FEEDS
-        stale = waited > (30 if desktop else 120)
-        label = monitoring.STATES[source["state"]]
-        if stale and source["state"] in {"ready", "empty"}:
+        max_age = 30 if desktop else 120
+        measurement_age = 36 * 60 if key.startswith("health_") else max_age
+        checked = source["received_ms"]
+        measured = source["last_data_ms"]
+        stamp = lambda value: (datetime.fromtimestamp(value / 1000, store.ZONE).strftime("%d/%m · %H:%M")
+                               if value else "sin registro")
+        waited = lambda value: (current.timestamp() - value / 1000) / 60 if value else float("inf")
+        label = monitoring.STATES.get(source["state"], "Sin informe del conector")
+        if checked and waited(checked) > max_age and source["state"] in {"ready", "empty"}:
             label = "Sin sincronización reciente"
+        elif source["state"] == "ready" and waited(measured) > measurement_age:
+            label = "Sin mediciones recientes"
         statuses.setdefault(key, []).append(
             f'<li>{escape(source["name"])} · {label} '
-            f'<small>{checked.strftime("%d/%m · %H:%M")}</small></li>'
+            f'<small>Última sincronización · {stamp(checked)}<br>'
+            f'Última medición registrada · {stamp(measured)}</small></li>'
         )
     measurements = {}
     for row in readings:
@@ -192,7 +201,7 @@ def dashboard(day, token, *, notice="", error="", body="", kind="activity", entr
     <div class="shell bar-inner">
         <a class="brand" href="/" aria-label="Virtus, volver a hoy"><span class="logo" aria-hidden="true">V</span>Virtus</a>
         <nav aria-label="Secciones">
-            <a href="#planificacion">Estado y objetivos</a><a href="/entorno">Entorno 3D</a><a href="#plan">Plan</a><a href="#monitoreo">Monitoreo</a><a href="#historial">Historial</a>
+            <a href="#planificacion">Estado y objetivos</a><a href="/entorno">Entorno 3D</a><a href="#plan">Plan</a><a href="#monitoreo">Monitoreo</a><a href="#historial">Historial</a><a href="/acerca-de">Acerca de</a>
         </nav>
         <a class="button bar-action" href="#registro">＋ Registrar</a>
     </div>
@@ -219,6 +228,7 @@ def dashboard(day, token, *, notice="", error="", body="", kind="activity", entr
                 <div class="card-header"><h2>Monitoreo</h2></div>
                 {render_monitoring(day_string, current)}
             </section>
+            {route_web.render(day_string, planning["recurring_arrivals"])}
             <section id="historial" class="card">
                 <div class="card-header"><h2>Historial</h2></div>
                 {history}
@@ -304,6 +314,8 @@ class Handler(BaseHTTPRequestHandler):
             self.send_content(CSS.read_bytes(), "text/css; charset=utf-8")
         elif url.path == "/space-editor.js":
             self.send_content(SPACE_JS.read_bytes(), "text/javascript; charset=utf-8")
+        elif url.path == "/acerca-de":
+            self.send_content(about_web.page())
         elif url.path == "/entorno":
             self.send_content(space_web.page(self.server.csrf, saved=parse_qs(url.query).get("saved") == ["1"]))
         elif url.path == "/entorno.json":

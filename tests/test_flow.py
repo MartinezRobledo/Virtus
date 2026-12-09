@@ -18,11 +18,67 @@ from uuid import uuid4
 from mcp import ClientSession, StdioServerParameters
 from mcp.client.stdio import stdio_client
 
-from virtus import habits, monitoring, spaces, store
+from virtus import adaptation, energy, habits, monitoring, spaces, store
 from virtus.web import Handler, LocalServer
 
 
 class VirtusFlow(unittest.TestCase):
+    def test_recovery_uses_own_sleep_and_resting_pulse_baselines(self):
+        now = datetime(2026, 10, 8, 18, tzinfo=store.ZONE)
+        with (TemporaryDirectory() as directory, patch.object(store, "DB", Path(directory) / "virtus.sqlite3"),
+              patch.object(store, "now", return_value=now)):
+            store.initialize()
+            _, token = monitoring.pair("Motorola")
+            samples = []
+            for offset in range(4):
+                day = now.date() - timedelta(days=offset)
+                wake = energy.local_timestamp(day, 7)
+                samples += [
+                    {"feed": "health_sleep", "key": f"sleep-{day}", "subject": "reloj",
+                     "start_ms": wake - (360 if offset == 0 else 480) * 60_000, "end_ms": wake,
+                     "observed_ms": wake + 1000},
+                    {"feed": "health_resting_heart", "key": f"resting-{day}", "subject": "reloj",
+                     "start_ms": wake, "end_ms": wake + 1, "observed_ms": wake + 1000,
+                     "amount": 66 if offset == 0 else 58},
+                ]
+            monitoring.ingest(token, {"samples": samples, "reports": []})
+            inferred = energy.estimate("2026-10-01", "2026-10-08")
+            self.assertTrue(inferred["recovery_caution"])
+            values = {item["label"]: (item["value"], item["usual"]) for item in inferred["recovery"]}
+            self.assertEqual(values["Duración del sueño"], (360, 480))
+            self.assertEqual(values["Pulso en reposo"], (66, 58))
+
+    def test_trial_changes_before_stabilizing_and_can_reopen_after_plateau(self):
+        now = datetime(2026, 10, 13, 18, tzinfo=store.ZONE)
+        with (TemporaryDirectory() as directory, patch.object(store, "DB", Path(directory) / "virtus.sqlite3"),
+              patch.object(store, "now", return_value=now)):
+            store.initialize()
+            goal_id = str(uuid4())
+            habits.save_goal("2026-10-01", {"goal_id": goal_id, "title": "Caminar 8000 pasos"})
+            goal = {"id": goal_id, "feed": "health_steps", "target": 8000, "direction": 1,
+                    "evidence": [], "review": None}
+            item = {"title": "Caminar", "minutes": 2, "habit": {"goal_id": goal_id, "cue": "Después del café",
+                    "place": "Casa", "setup": "Prepará los zapatos", "reward": "Descansá",
+                    "energy_period": "Mañana"}}
+            start, focus = adaptation.decide("2026-10-01", goal, item, ["Tarde"])
+            store.publish_plan("2026-10-01", focus, [start], 0)
+            habits.save_review("2026-10-02", {"goal_id": goal_id, "outcome": "missed", "review": "Mañana ocupada"})
+            revised, focus = adaptation.decide("2026-10-02", goal, item, ["Tarde"])
+            self.assertEqual((revised["minutes"], revised["habit"]["energy_period"]), (1, "Tarde"))
+            store.publish_plan("2026-10-02", focus, [revised], 0)
+            for day in ("2026-10-03", "2026-10-04", "2026-10-05", "2026-10-06", "2026-10-07"):
+                habits.save_review(day, {"goal_id": goal_id, "outcome": "done", "review": "Sostenido"})
+            stable, focus = adaptation.decide("2026-10-09", goal, item, ["Tarde"])
+            self.assertEqual((stable["minutes"], stable["habit"]["stage"]), (2, "Mejora gradual"))
+            store.publish_plan("2026-10-09", focus, [stable], 0)
+            for day in ("2026-10-10", "2026-10-11", "2026-10-12"):
+                habits.save_review(day, {"goal_id": goal_id, "outcome": "done", "review": "Sostenido"})
+                goal["evidence"].append({"day": day, "value": 4900})
+            adjusted, focus = adaptation.decide("2026-10-13", goal, item, ["Mañana"])
+            self.assertEqual(adjusted["habit"]["stage"], "Ajuste inicial")
+            self.assertGreater(adjusted["minutes"], stable["minutes"])
+            self.assertIn("dejó de mejorar", focus)
+
     def test_observation_waits_until_the_calendar_month_ends(self):
         now = datetime(2024, 2, 29, 18, tzinfo=store.ZONE)
         with (TemporaryDirectory() as directory, patch.object(store, "DB", Path(directory) / "virtus.sqlite3"),

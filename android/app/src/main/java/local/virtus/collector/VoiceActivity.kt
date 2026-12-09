@@ -96,7 +96,7 @@ class VoiceActivity : ComponentActivity() {
                         }
                         saved = true
                         status.text = "Nota guardada en el teléfono. Se enviará con la próxima sincronización."
-                        synchronizeVoiceSoon(applicationContext)
+                        synchronizeSoon(applicationContext)
                     } catch (cancel: CancellationException) {
                         throw cancel
                     } catch (_: Exception) {

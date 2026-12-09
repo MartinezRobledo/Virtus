@@ -32,7 +32,7 @@ internal fun schedule(context: Context, enabled: Boolean) {
     }
 }
 
-internal fun synchronizeVoiceSoon(context: Context) {
+internal fun synchronizeSoon(context: Context) {
     WorkManager.getInstance(context).enqueueUniqueWork(
         VOICE_SYNC, ExistingWorkPolicy.REPLACE, OneTimeWorkRequestBuilder<SyncWorker>().build(),
     )
