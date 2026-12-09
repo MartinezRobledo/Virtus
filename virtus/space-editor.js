@@ -20,6 +20,7 @@
     const catalog = JSON.parse(byId("spatial-catalog").value);
     const floorCanvas = byId("floor-view");
     const viewCanvas = byId("perspective-view");
+    const handles = byId("plan-handles");
     const fields = ["x", "y", "z", "width", "depth", "height", "rotation"];
     const fills = {
         desk: "#647c8c", corner_desk: "#647c8c", corner_desk_right: "#647c8c", table: "#ad7c57",
@@ -38,6 +39,15 @@
     const makeId = () => crypto.randomUUID();
     const selected = () => [...model.rooms, ...model.objects].find(item => item.id === state.selected);
     const isRoom = item => Boolean(item?.outline);
+    const angleOf = value => ((Math.round(value) % 360) + 360) % 360;
+    const limit = (value, min, max) => Math.max(min, Math.min(max, Math.round(value)));
+    const byObjectId = id => model.objects.find(item => item.id === id);
+
+    function localPoint(item, [x, y]) {
+        const [cx, cy] = item.position;
+        const a = item.rotation * Math.PI / 180, c = Math.cos(a), s = Math.sin(a);
+        return [(x - cx) * c + (y - cy) * s, -(x - cx) * s + (y - cy) * c];
+    }
 
     function projectFootprint(item, outline) {
         const [x, y] = item.position;
@@ -173,10 +183,14 @@
             ctx.fillStyle = "#2b493b";
             ctx.fillText(room.label, left + 7, top + 17, 180);
         }
-        for (const item of model.objects) {
+        const ordered = model.objects.slice().sort((a, b) => a.position[2] - b.position[2]);
+        for (const item of ordered) {
             const vertices = footprint(item).map(point);
-            polygon(ctx, vertices, fills[item.type], item.id === state.selected ? "#152f26" : "#645949",
-                    item.id === state.selected ? 3 : 1);
+            const target = state.mode === "support" && catalog.objects[item.type].role === "work_surface";
+            const outlined = target || item.id === state.selected;
+            if (target) ctx.setLineDash([6, 4]);
+            polygon(ctx, vertices, fills[item.type], outlined ? "#152f26" : "#645949", outlined ? 3 : 1);
+            ctx.setLineDash([]);
             if (item.type === "desk") {
                 path(ctx, projectFootprint(item, [[.69, .08], [.69, .92]]).map(point), false);
                 ctx.strokeStyle = "#e3eced";
@@ -263,6 +277,43 @@
         return result;
     }
 
+    function surfaceAt(point) {
+        return model.objects.filter(item => catalog.objects[item.type].role === "work_surface"
+            && item.position[2] + item.size[2] <= 1000 && inside(footprint(item), point))
+            .sort((a, b) => (b.position[2] + b.size[2]) - (a.position[2] + a.size[2]))[0];
+    }
+
+    function restOn(item, surface) {
+        if (surface) {
+            item.support_id = surface.id;
+            item.position[2] = surface.position[2] + surface.size[2];
+        } else {
+            delete item.support_id;
+            item.position[2] = 0;
+        }
+    }
+
+    function followSurface(item) {
+        const rotation = item.rotation;
+        const children = model.objects.filter(child => child.support_id === item.id).map(child => {
+            const [u, v] = localPoint(item, child.position);
+            return {child, relative: [u / item.size[0] + .5, v / item.size[1] + .5], angle: child.rotation};
+        });
+        return () => {
+            for (const {child, relative, angle} of children) {
+                const point = projectFootprint(item, [relative])[0].map(value => limit(value, -3000, 3000));
+                const outline = footprint(item);
+                const [x, y] = point;
+                const insidePoint = [point, [x - 1, y], [x + 1, y], [x, y - 1], [x, y + 1]]
+                    .find(candidate => candidate.every(value => Math.abs(value) <= 3000) && inside(outline, candidate));
+                child.position.splice(0, 2, ...(insidePoint || point));
+                child.rotation = angleOf(angle + item.rotation - rotation);
+                if (item.position[2] + item.size[2] <= 1000 && insidePoint) restOn(child, item);
+                else restOn(child);
+            }
+        };
+    }
+
     function wallPlacement(item, [x, y]) {
         let nearest = null;
         for (const room of model.rooms) {
@@ -295,6 +346,124 @@
     function draw() {
         drawFloor();
         drawScene();
+        positionHandles();
+    }
+
+    function positionHandles() {
+        const item = selected();
+        if (!item) return;
+        const projection = makeProjection(floorCanvas, floorBounds, 24);
+        const actions = byId("plan-actions");
+        if (state.mode !== "select") return;
+        if (!actions.hidden) {
+            const support = byObjectId(item.support_id);
+            byId("plan-measures").textContent = `${item.size.join(" × ")} cm · ${item.rotation}°`
+                + (support ? ` · Sobre ${support.label}` : item.position[2] ? ` · Base a ${item.position[2]} cm` : "");
+            byId("put-on-floor").hidden = item.position[2] === 0 && !item.support_id;
+        }
+        for (const handle of handles.children) {
+            const {kind, vertex} = handle.dataset;
+            const points = kind === "vertex" ? [item.outline[Number(vertex)]]
+                : projectFootprint(item, kind === "resize" ? [[1, 1], [.5, .5]]
+                    : kind === "rotate" ? [[.5, 0], [.5, .5]] : [[0, 1], [.5, .5]]);
+            let [x, y] = projection.forward(...points[0]);
+            if (kind !== "vertex") {
+                const [cx, cy] = projection.forward(...points[1]);
+                const offset = (kind === "rotate" ? 27 : 19) * floorCanvas.width / floorCanvas.clientWidth;
+                const length = Math.hypot(x - cx, y - cy) || 1;
+                x += offset * (x - cx) / length;
+                y += offset * (y - cy) / length;
+            }
+            const pad = 17 * floorCanvas.width / floorCanvas.clientWidth;
+            handle.style.left = `${100 * limit(x, pad, floorCanvas.width - pad) / floorCanvas.width}%`;
+            handle.style.top = `${100 * limit(y, pad, floorCanvas.height - pad) / floorCanvas.height}%`;
+        }
+    }
+
+    function refreshHandles() {
+        handles.replaceChildren();
+        const item = selected(), enabled = item && state.mode === "select";
+        byId("plan-actions").hidden = !enabled || isRoom(item);
+        if (!enabled) return;
+        if (isRoom(item)) {
+            item.outline.forEach((_, index) => addHandle("vertex", String(index + 1), `Mover vértice ${index + 1}`, index));
+        } else {
+            addHandle("resize", "↘", "Cambiar ancho y profundidad");
+            addHandle("rotate", "↻", "Girar objeto");
+            addHandle("height", "↕", "Cambiar altura del objeto");
+            byId("pick-support").hidden = !catalog.objects[item.type].can_rest_on_surface;
+        }
+    }
+
+    function addHandle(kind, icon, label, vertex) {
+        const handle = document.createElement("button");
+        handle.type = "button";
+        handle.className = "spatial-handle";
+        handle.textContent = icon;
+        handle.title = label;
+        handle.setAttribute("aria-label", label);
+        handle.dataset.kind = kind;
+        if (vertex !== undefined) handle.dataset.vertex = vertex;
+        handle.addEventListener("pointerdown", event => {
+            event.preventDefault();
+            handle.focus();
+            const item = selected();
+            const projection = makeProjection(floorCanvas, floorBounds, 24);
+            const start = pointer(event, floorCanvas);
+            const origin = isRoom(item) ? item.outline[vertex].slice() : item.position.slice();
+            const size = item.size?.slice();
+            const rotation = item.rotation;
+            const localStart = size && localPoint(item, projection.back(...start));
+            const follow = followSurface(item);
+            handle.setPointerCapture(event.pointerId);
+            const move = current => {
+                const [x, y] = pointer(current, floorCanvas);
+                if (kind === "vertex") {
+                    item.outline[vertex] = [snap(origin[0] + (x - start[0]) / projection.scale),
+                                            snap(origin[1] + (y - start[1]) / projection.scale)];
+                } else if (kind === "rotate") {
+                    const [cx, cy] = projection.forward(...origin);
+                    const delta = Math.atan2(y - cy, x - cx) - Math.atan2(start[1] - cy, start[0] - cx);
+                    item.rotation = angleOf(Math.round((rotation + delta * 180 / Math.PI) / 5) * 5);
+                } else if (kind === "height") {
+                    item.size[2] = limit(size[2] + (start[1] - y) / projection.scale, 1, 1000);
+                } else {
+                    const [u, v] = localPoint(item, projection.back(x, y));
+                    item.size[0] = limit(size[0] + 2 * (u - localStart[0]), 1, 1000);
+                    item.size[1] = limit(size[1] + 2 * (v - localStart[1]), 1, 1000);
+                }
+                follow();
+                draw();
+            };
+            handle.addEventListener("pointermove", move);
+            handle.addEventListener("lostpointercapture", () => {
+                handle.removeEventListener("pointermove", move);
+                fitFloor();
+                syncInspector();
+                draw();
+            }, {once: true});
+        });
+        handle.addEventListener("keydown", event => {
+            const direction = {ArrowUp: -1, ArrowDown: 1, ArrowLeft: -1, ArrowRight: 1}[event.key];
+            if (!direction) return;
+            event.preventDefault();
+            const item = selected(), follow = followSurface(item), horizontal = /Left|Right/.test(event.key);
+            if (kind === "vertex") {
+                const point = item.outline[vertex], axis = horizontal ? 0 : 1;
+                point[axis] = limit(point[axis] + direction * grid, -3000, 3000);
+            } else if (kind === "rotate") {
+                item.rotation = angleOf(item.rotation + direction * 5);
+            } else {
+                const axis = kind === "height" ? 2 : horizontal ? 0 : 1;
+                const step = (kind === "height" && !horizontal) ? -5 : 5;
+                item.size[axis] = limit(item.size[axis] + direction * step, 1, 1000);
+            }
+            follow();
+            fitFloor();
+            syncInspector();
+            draw();
+        });
+        handles.append(handle);
     }
 
     function syncInspector() {
@@ -343,6 +512,7 @@
     function select(id) {
         state.selected = id;
         syncInspector();
+        refreshHandles();
         draw();
     }
 
@@ -359,21 +529,33 @@
         byId("drawing-tools").hidden = mode !== "draw";
         const wallObject = catalog.objects[byId("palette").value].mount === "wall";
         setStatus(mode === "draw" ? "Marcá las esquinas en el plano y cerrá el contorno."
+            : mode === "support" ? "Tocá un punto sobre la mesa o el escritorio. Esc cancela."
             : mode === "place" && wallObject ? "Tocá cerca de una pared para alinear el objeto."
             : mode === "place" ? "Tocá el lugar del objeto en el plano."
-            : "Seleccioná un elemento para moverlo o cambiar sus medidas.");
+            : "Seleccioná un elemento. Arrastrá sus controles para cambiar las medidas o el giro.");
+        refreshHandles();
         draw();
     }
 
     function startDrag(event, canvas, item) {
         if (!item || isRoom(item)) return;
-        state.drag = {canvas, item, start: pointer(event, canvas), original: item.position.slice()};
+        state.drag = {canvas, item, start: pointer(event, canvas), original: item.position.slice(), follow: followSurface(item)};
         canvas.setPointerCapture(event.pointerId);
     }
 
     floorCanvas.addEventListener("pointerdown", event => {
         const raw = makeProjection(floorCanvas, floorBounds, 24).back(...pointer(event, floorCanvas));
         const [x, y] = raw.map(snap);
+        const exact = raw.map(value => limit(value, -3000, 3000));
+        if (state.mode === "support") {
+            const item = selected(), surface = surfaceAt(exact);
+            if (!surface) return setStatus("Elegí un punto dentro de la superficie de una mesa o escritorio. Esc cancela.");
+            item.position.splice(0, 2, ...exact);
+            restOn(item, surface);
+            changeMode("select");
+            select(item.id);
+            return;
+        }
         if (state.mode === "draw") {
             if (state.outline.length < 30 && !state.outline.some(point => point[0] === x && point[1] === y)) {
                 state.outline.push([x, y]);
@@ -388,12 +570,18 @@
                           position: [x, y, definition.base_height], size: definition.size.slice(), rotation: 0};
             if (model.objects.length >= 160) return setStatus("El plano admite hasta 160 objetos.");
             if (definition.mount === "wall") wallPlacement(item, raw);
+            const surface = definition.can_rest_on_surface && surfaceAt(exact);
+            if (surface) {
+                item.position.splice(0, 2, ...exact);
+                restOn(item, surface);
+            }
             model.objects.push(item);
             changeMode("select");
             select(item.id);
             return;
         }
-        const item = model.objects.slice().reverse().find(object => inside(footprint(object), raw))
+        const item = model.objects.slice().reverse().sort((a, b) => b.position[2] - a.position[2])
+            .find(object => inside(footprint(object), raw))
             || model.rooms.find(room => inside(room.outline, raw));
         select(item?.id);
         startDrag(event, floorCanvas, item);
@@ -411,9 +599,11 @@
     for (const canvas of [floorCanvas, viewCanvas]) {
         canvas.addEventListener("pointermove", event => {
             if (state.drag?.canvas !== canvas) return;
-            const {item, start, original} = state.drag;
+            const {item, start, original, follow} = state.drag;
             const [x, y] = pointer(event, canvas);
             let dx = x - start[0], dy = y - start[1];
+            if (!state.drag.moved && Math.hypot(dx, dy) < 4) return;
+            state.drag.moved = true;
             if (canvas === floorCanvas) {
                 const {scale} = makeProjection(floorCanvas, floorBounds, 24);
                 dx /= scale;
@@ -424,14 +614,18 @@
                 dx = u * cos + v * sin;
                 dy = -u * sin + v * cos;
             }
-            item.position = [snap(original[0] + dx), snap(original[1] + dy), original[2]];
-            byId("x").value = item.position[0];
-            byId("y").value = item.position[1];
+            const point = [original[0] + dx, original[1] + dy].map(value => limit(value, -3000, 3000));
+            const surface = catalog.objects[item.type].can_rest_on_surface && surfaceAt(point);
+            item.position = [...(surface ? point : point.map(snap)), item.position[2]];
+            if (surface || item.support_id) restOn(item, surface);
+            follow();
             draw();
         });
         canvas.addEventListener("lostpointercapture", () => {
             if (state.drag?.canvas === canvas) {
                 state.drag = null;
+                fitFloor();
+                syncInspector();
                 draw();
             }
         });
@@ -456,6 +650,17 @@
         changeMode("select");
     };
     byId("add-object").onclick = () => changeMode("place");
+    byId("pick-support").onclick = () => changeMode("support");
+    byId("put-on-floor").onclick = () => {
+        const item = selected(), follow = followSurface(item);
+        restOn(item);
+        follow();
+        select(item.id);
+    };
+    document.addEventListener("keydown", event => {
+        if (event.key === "Escape" && state.mode === "support") changeMode("select");
+    });
+    window.addEventListener("resize", positionHandles);
     byId("palette").onchange = () => { if (state.mode === "place") changeMode("place"); };
     byId("rotate-left").onclick = () => { state.yaw -= Math.PI / 8; drawScene(); };
     byId("rotate-right").onclick = () => { state.yaw += Math.PI / 8; drawScene(); };
@@ -485,9 +690,14 @@
             const inputs = fields.map(name => byId(name));
             if (inputs.every(input => input.validity.valid && input.value)) {
                 const values = inputs.map(input => Number(input.value));
+                const follow = followSurface(item);
                 item.position = values.slice(0, 3);
                 item.size = values.slice(3, 6);
                 item.rotation = values[6];
+                const support = byObjectId(item.support_id);
+                if (support && (item.position[2] !== support.position[2] + support.size[2]
+                    || !inside(footprint(support), item.position))) delete item.support_id;
+                follow();
                 fitFloor();
             }
             syncInspector();
@@ -499,6 +709,7 @@
         if (!item) return;
         const key = isRoom(item) ? "rooms" : "objects";
         model[key] = model[key].filter(entry => entry.id !== item.id);
+        model.objects.filter(entry => entry.support_id === item.id).forEach(entry => restOn(entry));
         fitFloor();
         select(null);
     };

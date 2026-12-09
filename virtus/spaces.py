@@ -41,6 +41,7 @@ FOOTPRINTS = {
     "corner_desk_right": [[1 - x, y] for x, y in reversed(LEFT_RETURN)],
 }
 WALL_OBJECTS = {"window": 90, "picture_window": 25, "balanced_flue_heater": 20}
+TABLETOP_OBJECTS = {"computer", "book", "plant"}
 
 
 class VersionConflict(ValueError):
@@ -52,7 +53,8 @@ def catalog():
         key: {"label": label, "size": size, "role": role,
               "footprint": FOOTPRINTS.get(key, RECTANGLE), "base_height": WALL_OBJECTS.get(key, 0),
               "mount": "wall" if key in WALL_OBJECTS else None,
-              "return_width_ratio": RETURN_DEPTH if key in FOOTPRINTS else None}
+              "return_width_ratio": RETURN_DEPTH if key in FOOTPRINTS else None,
+              "can_rest_on_surface": key in TABLETOP_OBJECTS}
         for key, (label, size, role) in OBJECTS.items()
     }}
 
@@ -127,7 +129,20 @@ def normalize(data):
                 common.update(position=vector(item.get("position"), [(-3000, 3000)] * 2 + [(0, 1000)]),
                               size=vector(item.get("size"), [(1, 1000)] * 3),
                               rotation=integer(item.get("rotation"), 0, 359))
+                if item.get("support_id") is not None:
+                    common["support_id"] = item["support_id"]
             output[section].append(common)
+    objects = {item["id"]: item for item in output["objects"]}
+    for item in objects.values():
+        if "support_id" not in item:
+            continue
+        support_id = item["support_id"]
+        support = objects.get(support_id) if isinstance(support_id, str) else None
+        if (item["type"] not in TABLETOP_OBJECTS or support is None
+                or OBJECTS[support["type"]][2] != "work_surface"
+                or item["position"][2] != support["position"][2] + support["size"][2]
+                or not contains(footprint(support), *item["position"][:2])):
+            raise ValueError("El objeto debe quedar sobre la superficie elegida.")
     return output
 
 
@@ -168,6 +183,19 @@ def contains(vertices, x, y):
     return inside
 
 
+def footprint(item):
+    x, y, _ = item["position"]
+    width, depth, _ = item["size"]
+    angle = radians(item["rotation"])
+    outline = FOOTPRINTS.get(item["type"], RECTANGLE)
+    vertices = []
+    for a, b in outline:
+        u, v = (a - .5) * width, (b - .5) * depth
+        vertices.append([round(x + u * cos(angle) - v * sin(angle), 2),
+                         round(y + u * sin(angle) + v * cos(angle), 2)])
+    return vertices
+
+
 def spatial_context():
     layout = latest()
     rooms = [{**room, "floor_area_m2": outline_area(room["outline"]) / 10000}
@@ -177,16 +205,8 @@ def spatial_context():
         x, y, _ = item["position"]
         matches = [room["id"] for room in sorted(rooms, key=lambda room: room["floor_area_m2"])
                    if contains(room["outline"], x, y)]
-        width, depth, _ = item["size"]
-        angle = radians(item["rotation"])
-        outline = FOOTPRINTS.get(item["type"], RECTANGLE)
-        footprint = []
-        for a, b in outline:
-            u, v = (a - .5) * width, (b - .5) * depth
-            footprint.append([round(x + u * cos(angle) - v * sin(angle), 2),
-                              round(y + u * sin(angle) + v * cos(angle), 2)])
         objects.append({**item, "role": OBJECTS[item["type"]][2], "room_ids": matches,
-                        "footprint": footprint, "mount": "wall" if item["type"] in WALL_OBJECTS else None})
+                        "footprint": footprint(item), "mount": "wall" if item["type"] in WALL_OBJECTS else None})
     nearby = []
     for a, b in combinations(objects, 2):
         if set(a["room_ids"]).intersection(b["room_ids"]):

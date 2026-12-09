@@ -192,6 +192,19 @@ class VirtusFlow(unittest.TestCase):
         self.assertEqual(context["room_connections"], [{"door_id": "puerta", "room_ids": ["cocina", "sala"]}])
         self.assertEqual(context["nearby"], [{"objects": ["puerta", "mesa"], "center_distance_cm": 144}])
 
+        computer = {"id": "pc", "type": "computer", "label": "Computadora", "position": [270, 100, 75],
+                    "size": [45, 28, 38], "rotation": 0, "support_id": "mesa"}
+        for wrong in ({"support_id": "faltante"}, {"position": [270, 100, 0]},
+                      {"position": [315, 150, 75]}):
+            with self.assertRaises(HTTPError) as invalid_support:
+                save({**layout, "objects": [*objects, {**computer, **wrong}]}, 1)
+            self.assertEqual(invalid_support.exception.code, 422)
+        self.assertIn("Plano guardado", save({**layout, "objects": [*objects, computer]}, 1))
+        with urlopen(f"{url}/entorno.json", timeout=5) as response:
+            computer_export = json.load(response)["objects"][-1]
+        self.assertEqual(computer_export["support_id"], "mesa")
+        self.assertEqual(computer_export["position"][2], 75)
+
     def test_web_entry_and_versioned_mcp_plan(self):
         with TemporaryDirectory() as directory, patch.object(store, "DB", Path(directory) / "virtus.sqlite3"):
             store.initialize()

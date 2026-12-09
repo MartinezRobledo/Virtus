@@ -51,7 +51,15 @@ def page(token, error="", saved=False, restore_draft=False):
   <p id="space-status" aria-live="polite">Elegí una herramienta o seleccioná un objeto en el plano.</p>
   <div class="spatial-grid">
     <section class="card spatial-canvas"><div class="card-header"><h2>Plano</h2><button class="button" id="expand-plan" type="button">Ampliar área de dibujo</button></div>
-      <canvas id="floor-view" width="700" height="490" aria-label="Plano editable para trazar paredes y mover objetos"></canvas>
+      <div class="spatial-stage">
+        <canvas id="floor-view" width="700" height="490" aria-label="Plano editable para trazar paredes y mover objetos"></canvas>
+        <div id="plan-handles"></div>
+      </div>
+      <div id="plan-actions" class="spatial-toolbar" hidden>
+        <button class="button" id="pick-support" type="button">Apoyar sobre…</button>
+        <button class="button" id="put-on-floor" type="button">Poner en el piso</button>
+        <output id="plan-measures"></output>
+      </div>
     </section>
     <section class="card spatial-canvas"><div class="card-header"><h2>Vista 3D</h2>
       <div><button class="button" id="rotate-left" type="button" aria-label="Girar la vista a la izquierda">↶</button>

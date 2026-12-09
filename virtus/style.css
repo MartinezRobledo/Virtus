@@ -141,6 +141,14 @@ textarea { resize: vertical; min-height: 72px; }
 .spatial-canvas h2 { font-size: 1.35rem; }
 .spatial-canvas canvas { display: block; width: 100%; height: auto; margin-top: 10px; border-radius: 8px;
     background: #f5f7f0; border: 1px solid var(--line); touch-action: none; cursor: crosshair; }
+.spatial-stage { position: relative; }
+.spatial-handle { position: absolute; transform: translate(-50%, -50%); min-width: 32px; min-height: 32px;
+    display: grid; place-items: center; padding: 0; color: #fff; background: #234f40; border: 2px solid #fff;
+    border-radius: 50%; font: 700 17px/1 system-ui, sans-serif; touch-action: none; cursor: grab; box-shadow: 0 1px 4px #344b45; }
+.spatial-handle:active { cursor: grabbing; }
+#plan-actions { margin-top: 8px; }
+#plan-actions [hidden] { display: none; }
+#plan-measures { align-self: center; font-size: .9rem; color: var(--muted); }
 .spatial-inspector { display: grid; gap: 8px; }
 .spatial-fields, .spatial-vertices, .spatial-vertices > div { display: grid; gap: 8px; grid-template-columns: repeat(auto-fit, minmax(110px, 1fr)); }
 .spatial-vertices { grid-column: 1 / -1; }
