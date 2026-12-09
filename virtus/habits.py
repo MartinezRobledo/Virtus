@@ -1,5 +1,6 @@
 """Diagnóstico a partir de los conectores y planificación de objetivos."""
 import re
+from calendar import monthrange
 from collections import defaultdict
 from contextlib import closing
 from datetime import date, datetime, timedelta
@@ -9,6 +10,65 @@ from . import energy, goal_metrics, monitoring, spaces, store
 
 BASELINE_DAYS = 3
 REVIEWS = {"done": "Lo hice", "partial": "Lo hice en parte", "missed": "No lo hice"}
+
+
+def month_after(day):
+    year, month = (day.year + 1, 1) if day.month == 12 else (day.year, day.month + 1)
+    return date(year, month, min(day.day, monthrange(year, month)[1]))
+
+
+def observation(day):
+    now = store.now()
+    through = min(date.fromisoformat(store.day_key(day)), now.date())
+    cutoff = min(energy.local_timestamp(through, 24), int(now.timestamp() * 1000))
+    start = None
+    coverage = {}
+    qualified = set()
+    with closing(store.connect()) as con:
+        rows = con.execute("""
+            SELECT start_ms, end_ms FROM monitor_samples
+            WHERE start_ms < ?
+              AND (feed IN ('desktop_apps', 'browser', 'android_apps', 'health_exercise')
+                   OR (feed='desktop_idle' AND subject='not-afk'))
+            ORDER BY start_ms
+        """, (cutoff,))
+        for row in rows:
+            left, end = row["start_ms"], min(row["end_ms"], cutoff)
+            while left < end and len(qualified) < BASELINE_DAYS:
+                local_day = datetime.fromtimestamp(left / 1000, store.ZONE).date()
+                if start is None:
+                    start = local_day
+                right = min(end, energy.local_timestamp(local_day, 24))
+                previous_end, observed_ms = coverage.get(local_day, (left, 0))
+                observed_ms += max(0, right - max(left, previous_end))
+                coverage[local_day] = max(right, previous_end), observed_ms
+                if observed_ms >= energy.MIN_ACTIVE_MS:
+                    qualified.add(local_day)
+                left = right
+            if len(qualified) == BASELINE_DAYS:
+                break
+
+    minimum_date = month_after(start) if start else None
+    ready = minimum_date is not None and through >= minimum_date and len(qualified) >= BASELINE_DAYS
+    if start is None:
+        message = "El mes de conocimiento empieza con el primer registro de actividad de los conectores."
+    elif through < minimum_date:
+        message = f"El mes de conocimiento se cumple el {minimum_date.isoformat()}."
+    elif not ready:
+        message = f"Se cumplió el mes. Hacen falta {BASELINE_DAYS} días con actividad registrada."
+    else:
+        message = f"El mes de conocimiento se cumplió el {minimum_date.isoformat()}."
+    return {
+        "observation_started": start.isoformat() if start else None,
+        "observation_available_from": minimum_date.isoformat() if minimum_date else None,
+        "observation_days": len(qualified), "required_days": BASELINE_DAYS,
+        "observation_message": message, "ready_to_plan": ready,
+    }
+
+
+def require_observation(progress):
+    if not progress["ready_to_plan"]:
+        raise ValueError(progress["observation_message"])
 
 
 def observed_day(day):
@@ -74,14 +134,17 @@ def recurrent_patterns(rows, since, day):
 
 def situation(day):
     day = store.day_key(day)
-    since = max(date(1900, 1, 1), date.fromisoformat(day) - timedelta(days=13)).isoformat()
-    inferred = energy.estimate(since, day)
+    as_of = date.fromisoformat(day)
+    earliest_day = date(1900, 1, 1)
+    since = max(earliest_day, as_of - timedelta(days=30)).isoformat()
+    energy_since = max(earliest_day, as_of - timedelta(days=13)).isoformat()
+    inferred = energy.estimate(energy_since, day)
     with closing(store.connect()) as con:
         goals = [dict(row) for row in con.execute("""
             SELECT id,created_day,title,archived FROM goal_intents WHERE created_day<=? ORDER BY created_day,id
         """, (day,))]
         first_day = date.fromisoformat(min([since, *(goal["created_day"] for goal in goals)]))
-        first_day = max(date(1900, 1, 1), first_day - timedelta(days=7)).isoformat()
+        first_day = max(earliest_day, first_day - timedelta(days=7)).isoformat()
         low, upper = monitoring.day_range(since, day)
         earliest = min(low, goal_metrics.last_timestamp(date.fromisoformat(first_day)))
         rows = con.execute("""
@@ -104,10 +167,9 @@ def situation(day):
                                    goal["created_day"], goal["id"]))
     for index, goal in enumerate(pending, start=1):
         goal["priority"] = index
-    baseline = len(inferred["observed_dates"])
+    progress = observation(day)
     has_plan = bool(store.get_plan(day) or store.last_plan_day(day))
-    ready = baseline >= BASELINE_DAYS or has_plan
-    if not ready:
+    if not progress["ready_to_plan"]:
         phase = "Conocimiento inicial"
     elif not pending and any(goal["reached"] and not goal["archived"] for goal in goals):
         phase = "Objetivos alcanzados"
@@ -118,8 +180,7 @@ def situation(day):
     else:
         phase = "Seguimiento y refinamiento"
     shape = spaces.latest()
-    return {"day": day, "phase": phase, "required_days": BASELINE_DAYS,
-            "observation_days": baseline, "ready_to_plan": ready, "energy": inferred, "routines": routines,
+    return {"day": day, "phase": phase, **progress, "energy": inferred, "routines": routines,
             "space": {"version": shape["version"], "rooms": len(shape["rooms"]), "objects": len(shape["objects"])},
             "goals": pending + [goal for goal in goals if "priority" not in goal],
             "priority_id": pending[0]["id"] if pending else None}
@@ -127,8 +188,7 @@ def situation(day):
 
 def propose_plan(day, expected_version):
     data = situation(day)
-    if not data["ready_to_plan"]:
-        raise ValueError(f"Hacen falta {BASELINE_DAYS} días con actividad observada para generar el plan inicial.")
+    require_observation(data)
     if data["priority_id"] is None:
         raise ValueError("Registrá un objetivo pendiente antes de generar un plan.")
     goal = data["goals"][0]

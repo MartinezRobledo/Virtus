@@ -4,7 +4,7 @@ Virtus es una app personal que combina Hábitos Atómicos con el ciclo Kaizen. C
 
 ## Diagnóstico, planificación y revisión
 
-1. **Conocimiento inicial** reúne tres días con actividad observada. Virtus detecta actividades repetidas con los conectores y muestra el origen y la cantidad de días. La señal de energía es una estimación de confianza baja a partir de la actividad observada de la computadora, las apps y los entrenamientos disponibles. Las franjas con poca cobertura quedan sin estimación.
+1. **Conocimiento inicial** dura al menos un mes calendario desde el primer registro de actividad de los conectores. Para habilitar la planificación, Virtus requiere también tres días distintos con al menos diez minutos observados por día. En el panel aparecen la fecha en que se cumple el mes y el avance de la cobertura. Virtus busca actividades repetidas en los últimos 31 días y muestra su origen y la cantidad de días. La energía se estima con confianza baja a partir de la actividad observada en los últimos 14 días. Las franjas con poca cobertura quedan sin estimación.
 2. **Objetivos** recibe una sola frase. Virtus intenta identificar un indicador verificable, el valor inicial, la meta, el criterio de cumplimiento y una fecha estimada. Tiene interpretaciones para pasos, duración del sueño, tiempo de ejercicio y uso de una app identificada. Si la frase no incluye una cantidad, la meta inicial ajusta un 10 % sobre la mediana de al menos tres días registrados. Las fechas explícitas próximas tienen prioridad, seguidas de objetivos medibles y de mayor antigüedad. Las metas sin indicador o datos suficientes muestran ese estado.
 3. **Planificación inicial** propone una acción corta, una señal recurrente si hay evidencia y una preparación del entorno si el plano contiene un objeto pertinente. En **Seguimiento y refinamiento**, la revisión opcional del experimento ajusta el tamaño de la acción. Los conectores aportan la evidencia para comprobar objetivos. [Hábitos Atómicos](https://jamesclear.com/habit-guide) · [Ciclo Kaizen](https://www.lean.org/lexicon-terms/pdca/)
 4. Virtus comprueba metas con registros de días cerrados. Un día sin registro interrumpe la secuencia requerida de mediciones. La proyección aparece si los datos observados permiten extrapolar una fecha y se recalcula a medida que llegan más mediciones.
@@ -75,7 +75,7 @@ Configurá el cliente para lanzar el servidor por **stdio** con el ejecutable ab
 | `save_activity` | Guarda una actividad. Usá el mismo `event_id` al reintentar el mismo registro. |
 | `mark_context_processed` | Marca una nota como procesada. |
 | `get_daily_plan` | Lee el plan vigente de una fecha o, si se indica, una versión anterior. |
-| `publish_daily_plan` | Publica una versión completa. Indicá `expected_version: 0` para el primer plan o la versión devuelta por la lectura para revisarlo. |
+| `publish_daily_plan` | Publica una versión completa tras la fase de conocimiento. Indicá `expected_version: 0` para el primer plan o la versión devuelta por la lectura para revisarlo. |
 
 Para probar el flujo, registrá una nota desde Virtus y pedile al cliente que consulte las notas de hoy y publique un plan con una actividad breve. Recargá la página para ver el plan. Cada actividad admite hora local, duración, objetivo asociado y estado de cumplimiento. Usá `unknown` cuando falte evidencia de cumplimiento.
 

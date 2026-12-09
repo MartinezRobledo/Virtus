@@ -23,6 +23,30 @@ from virtus.web import Handler, LocalServer
 
 
 class VirtusFlow(unittest.TestCase):
+    def test_observation_waits_until_the_calendar_month_ends(self):
+        now = datetime(2024, 2, 29, 18, tzinfo=store.ZONE)
+        with (TemporaryDirectory() as directory, patch.object(store, "DB", Path(directory) / "virtus.sqlite3"),
+              patch.object(store, "now", return_value=now)):
+            store.initialize()
+
+            def record(day):
+                start = int(datetime.combine(day, time(8), store.ZONE).timestamp() * 1000)
+                end = start + 10 * 60_000
+                monitoring.write_desktop([{"key": str(start), "feed": "desktop_idle", "subject": "not-afk",
+                                           "start_ms": start, "end_ms": end, "observed_ms": end}], [])
+
+            record(date(2024, 1, 31))
+            record(date(2024, 2, 1))
+            old_plan = store.publish_plan("2024-02-02", "Plan anterior", [{"title": "Leer"}], 0)
+            self.assertFalse(habits.observation("2024-02-29")["ready_to_plan"])
+            record(date(2024, 2, 3))
+            day_before = habits.situation("2024-02-28")
+            self.assertEqual(day_before["phase"], "Conocimiento inicial")
+            self.assertEqual(day_before["observation_started"], "2024-01-31")
+            self.assertEqual(day_before["observation_available_from"], "2024-02-29")
+            self.assertTrue(habits.observation("2024-02-29")["ready_to_plan"])
+            self.assertEqual(store.get_plan("2024-02-02"), old_plan)
+
     def test_habit_diagnosis_plan_review_projection_and_achievement(self):
         with TemporaryDirectory() as directory, patch.object(store, "DB", Path(directory) / "virtus.sqlite3"):
             store.initialize()
@@ -81,7 +105,14 @@ class VirtusFlow(unittest.TestCase):
             ], "reports": []})
 
         data = habits.situation(current)
-        self.assertEqual(data["phase"], "Definición de objetivos")
+        self.assertEqual(data["phase"], "Conocimiento inicial")
+        self.assertEqual(data["observation_days"], 3)
+        self.assertEqual(data["observation_available_from"], habits.month_after(days[0]).isoformat())
+        self.assertFalse(habits.observation((today + timedelta(days=40)).isoformat())["ready_to_plan"])
+        with self.assertRaises(HTTPError) as before_month:
+            submit("plan", version=0)
+        self.assertEqual(before_month.exception.code, 422)
+        self.assertIn(data["observation_available_from"], before_month.exception.read().decode())
         inferred = data["energy"]
         self.assertEqual(inferred["confidence"], "baja")
         self.assertEqual(inferred["preferred_period"], "Tarde")
@@ -94,6 +125,8 @@ class VirtusFlow(unittest.TestCase):
         title = "Caminar 8000 pasos diarios durante 2 días"
         page = submit("goal", initial, goal_id=goal_id, title=title)
         self.assertIn("Orden 1", page)
+        monitoring.write_desktop([reading(today - timedelta(days=40), 8, 20, "desktop_idle", "not-afk")], [])
+        self.assertEqual(habits.situation(current)["phase"], "Planificación inicial")
         page = submit("plan", version=0)
         self.assertIn("Seguimiento y refinamiento", page)
         self.assertIn("Empezar con una caminata corta", page)
@@ -286,6 +319,13 @@ class VirtusFlow(unittest.TestCase):
 
             plan = {"day": day, "focus": "Leer", "expected_version": 0,
                     "items": [{"title": "Leer dos páginas", "status": "unknown"}]}
+            self.assertTrue((await session.call_tool("publish_daily_plan", plan)).isError)
+            now = date.fromisoformat(day)
+            for offset in (40, 39, 38):
+                start = int(datetime.combine(now - timedelta(days=offset), time(8), store.ZONE).timestamp() * 1000)
+                end = start + 20 * 60_000
+                monitoring.write_desktop([{"key": str(start), "feed": "desktop_idle", "subject": "not-afk",
+                                           "start_ms": start, "end_ms": end, "observed_ms": end}], [])
             self.assertEqual((await call("publish_daily_plan", plan))["version"], 1)
             self.assertEqual((await call("publish_daily_plan", plan))["version"], 1)
             revision = {**plan, "items": [{"title": "Leer cinco páginas", "status": "observed"}]}

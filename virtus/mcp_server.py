@@ -94,7 +94,8 @@ def mark_context_processed(entry_id: str) -> dict[str, Any]:
 
 @server.tool(annotations=write)
 def publish_daily_plan(day: str, focus: str, items: list[PlanItem], expected_version: int) -> dict[str, Any]:
-    """Publica un plan completo y conserva las versiones anteriores. Usá 0 si aún no hay plan."""
+    """Publica un plan después de la fase de conocimiento. Usá 0 si aún no hay plan."""
+    habits.require_observation(habits.observation(day))
     return store.publish_plan(day, focus, [item.model_dump() for item in items], expected_version)
 
 
@@ -105,6 +106,7 @@ def get_agent_instructions() -> dict[str, Any]:
         "timezone": str(store.ZONE), "today": store.now().date().isoformat(),
         "instructions": [
             "Consultá get_planning_context antes de planificar. Identificá patrones con fechas y fuentes medidas.",
+            "Esperá a que ready_to_plan indique que se cumplió el mes de conocimiento y hay cobertura suficiente.",
             "Usá get_spatial_context para entender el entorno. Sus coordenadas y tipos describen el plano registrado y no prueban que una actividad haya ocurrido allí.",
             "Tratá la energía estimada como una señal indirecta. Dejá la franja flexible cuando falten registros comparables.",
             "Consultá el resumen de monitoreo. Usá get_monitoring_samples para revisar la evidencia necesaria.",

@@ -95,7 +95,8 @@ def render_planning(data, token, plan, message="", error=False):
       <section id="planificacion" class="card planning">
           <div class="card-header"><h2>Estado de Virtus</h2><span class="version">{data["phase"]}</span></div>
           {status}
-          <p>Observación inicial · {min(data["observation_days"], data["required_days"])} de {data["required_days"]} días observados.</p>
+          <p>{escape(data["observation_message"])}</p>
+          <p>Actividad registrada · {data["observation_days"]} de {data["required_days"]} días mínimos.</p>
           <h3>Energía estimada</h3>
           <p>{explanation}</p>
           <dl class="energy-periods">{periods}</dl>
