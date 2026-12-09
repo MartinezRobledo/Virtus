@@ -195,3 +195,7 @@ El personaje empieza como una oruga con estadísticas por descubrir. El agente c
 La oruga puede evolucionar directamente a una forma original elegida por el agente. En `publish_character_snapshot`, las formas nuevas usan `shape: "custom"`, un nombre y una cuadrícula de 8 a 48 píxeles por eje. En la cuadrícula, el punto es transparente y los índices `0` a `f` seleccionan el color de la paleta suministrada.
 
 **Analizar ahora** pone una solicitud en la cola de Virtus. Un agente conectado puede verla con `get_agent_work_queue`, reservarla con `claim_requested_analysis` y publicar el resultado con `finish_requested_analysis`. El botón guarda la solicitud hasta que un cliente MCP la tome.
+
+En Debian, `virtus-codex.service` ejecuta `virtus/codex_worker.py` como el usuario que inició sesión en Codex. `codex login --device-auth` habilita esa sesión con la cuenta de ChatGPT del usuario. El servicio toma los pedidos del panel y abre una ejecución independiente de Codex por revisión. Usa MCP para consultar el contexto y guardar el resultado visible en **Personaje**.
+
+El worker recibe la ruta al binario Codex, al comando MCP autorizado y al directorio de trabajo mediante `--codex`, `--mcp-helper` y `--directory`. En producción, el comando MCP es un ejecutable de root con una regla de sudo limitada a ese comando sin argumentos. Solo inicia el módulo `virtus.mcp_server` dentro del contenedor web con el usuario de Virtus. `systemctl is-active virtus-codex` comprueba el servicio y `codex login status` comprueba la sesión del usuario que lo ejecuta.
