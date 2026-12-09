@@ -205,6 +205,23 @@ class VirtusFlow(unittest.TestCase):
         self.assertEqual(computer_export["support_id"], "mesa")
         self.assertEqual(computer_export["position"][2], 75)
 
+        new_types = {"classical_guitar": "music", "electric_guitar": "music", "music_keyboard": "music",
+                     "pedestal_fan": "ventilation", "wall_shelf": "storage", "server": "computing",
+                     "router": "networking", "power_outlet": "power_outlet"}
+        catalog = spaces.catalog()["objects"]
+        equipment = [{"id": kind, "type": kind, "label": catalog[kind]["label"],
+                      "size": catalog[kind]["size"], "rotation": 0,
+                      "position": [180, 30, catalog[kind]["base_height"]]} for kind in new_types]
+        router = next(item for item in equipment if item["id"] == "router")
+        router.update(position=[170, 30, 128], support_id="wall_shelf")
+        self.assertIn("Plano guardado", save({**layout, "objects": [*objects, computer, *equipment]}, 2))
+        with urlopen(f"{url}/entorno.json", timeout=5) as response:
+            exported = {item["id"]: item for item in json.load(response)["objects"]}
+        self.assertEqual({kind: exported[kind]["role"] for kind in new_types}, new_types)
+        self.assertEqual(exported["router"]["support_id"], "wall_shelf")
+        self.assertEqual(exported["power_outlet"]["mount"], "wall")
+        self.assertEqual(exported["wall_shelf"]["mount"], "wall")
+
     def test_web_entry_and_versioned_mcp_plan(self):
         with TemporaryDirectory() as directory, patch.object(store, "DB", Path(directory) / "virtus.sqlite3"):
             store.initialize()

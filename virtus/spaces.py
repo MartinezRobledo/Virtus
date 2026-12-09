@@ -20,7 +20,15 @@ OBJECTS = {
     "armchair": ("Poltrona individual", [85, 90, 90], "seating"),
     "table": ("Mesa", [120, 75, 75], "work_surface"),
     "shelf": ("Estante", [90, 36, 175], "storage"),
+    "wall_shelf": ("Repisa de pared", [90, 30, 8], "storage"),
     "computer": ("Computadora", [45, 28, 38], "screen"),
+    "server": ("Servidor", [22, 45, 45], "computing"),
+    "router": ("Router", [23, 15, 19], "networking"),
+    "power_outlet": ("Tomacorriente", [12, 3, 8], "power_outlet"),
+    "classical_guitar": ("Guitarra criolla", [38, 12, 100], "music"),
+    "electric_guitar": ("Guitarra eléctrica", [34, 6, 98], "music"),
+    "music_keyboard": ("Teclado musical", [95, 33, 10], "music"),
+    "pedestal_fan": ("Ventilador de pie", [45, 43, 130], "ventilation"),
     "television": ("Televisor", [110, 18, 65], "screen"),
     "book": ("Libro", [20, 26, 5], "reading"),
     "fitness": ("Equipo de ejercicio", [90, 90, 40], "exercise"),
@@ -40,8 +48,11 @@ FOOTPRINTS = {
     "corner_desk": LEFT_RETURN,
     "corner_desk_right": [[1 - x, y] for x, y in reversed(LEFT_RETURN)],
 }
-WALL_OBJECTS = {"window": 90, "picture_window": 25, "balanced_flue_heater": 20}
-TABLETOP_OBJECTS = {"computer", "book", "plant"}
+WALL_OBJECTS = {"window": 90, "picture_window": 25, "balanced_flue_heater": 20,
+                "wall_shelf": 120, "power_outlet": 30}
+INSET_WALL_OBJECTS = {"window", "picture_window"}
+TABLETOP_OBJECTS = {"computer", "book", "plant", "router", "server", "music_keyboard"}
+SUPPORT_SURFACES = {"desk", "corner_desk", "corner_desk_right", "table", "wall_shelf"}
 
 
 class VersionConflict(ValueError):
@@ -53,7 +64,9 @@ def catalog():
         key: {"label": label, "size": size, "role": role,
               "footprint": FOOTPRINTS.get(key, RECTANGLE), "base_height": WALL_OBJECTS.get(key, 0),
               "mount": "wall" if key in WALL_OBJECTS else None,
+              "wall_inset": key in INSET_WALL_OBJECTS,
               "return_width_ratio": RETURN_DEPTH if key in FOOTPRINTS else None,
+              "supports_objects": key in SUPPORT_SURFACES,
               "can_rest_on_surface": key in TABLETOP_OBJECTS}
         for key, (label, size, role) in OBJECTS.items()
     }}
@@ -139,7 +152,7 @@ def normalize(data):
         support_id = item["support_id"]
         support = objects.get(support_id) if isinstance(support_id, str) else None
         if (item["type"] not in TABLETOP_OBJECTS or support is None
-                or OBJECTS[support["type"]][2] != "work_surface"
+                or support["type"] not in SUPPORT_SURFACES
                 or item["position"][2] != support["position"][2] + support["size"][2]
                 or not contains(footprint(support), *item["position"][:2])):
             raise ValueError("El objeto debe quedar sobre la superficie elegida.")

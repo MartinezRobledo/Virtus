@@ -29,6 +29,9 @@
         television: "#435462", fitness: "#867bb3", door: "#b78457", window: "#8fc4d7",
         picture_window: "#63aac4", balanced_flue_heater: "#d3b8a0", lamp: "#e6b463",
         plant: "#628b65", other: "#b28d77",
+        wall_shelf: "#bc916a", server: "#414b58", router: "#556577", power_outlet: "#f4efe6",
+        classical_guitar: "#c98e50", electric_guitar: "#9a4f58", music_keyboard: "#424853",
+        pedestal_fan: "#72959a",
     };
     const grid = 25;
     const state = {selected: null, mode: "select", outline: [], yaw: -.62, margin: 0, drag: null};
@@ -42,6 +45,7 @@
     const angleOf = value => ((Math.round(value) % 360) + 360) % 360;
     const limit = (value, min, max) => Math.max(min, Math.min(max, Math.round(value)));
     const byObjectId = id => model.objects.find(item => item.id === id);
+    const outletMarker = 8;
 
     function localPoint(item, [x, y]) {
         const [cx, cy] = item.position;
@@ -112,6 +116,48 @@
         picture_window: glassWindow([.31, .64]),
         balanced_flue_heater: [[0, 0, 0, 1, 1, .91], [.05, .08, .91, .95, .92, 1, "#f0dbc8"],
                                ...[.26, .40, .54, .68].map(z => [.13, .985, z, .87, 1, z + .035, "#675448"])],
+        wall_shelf: [[0, 0, .58, 1, 1, 1], [.12, 0, 0, .17, .65, .58], [.83, 0, 0, .88, .65, .58]],
+        server: [[0, 0, 0, 1, .97, 1], [.08, .97, .12, .92, 1, .84, "#313842"],
+                 ...[.22, .38, .54, .70].map(z => [.19, .985, z, .78, 1, z + .04, "#7e8790"]),
+                 [.7, .98, .89, .79, 1, .94, "#80c4ad"]],
+        router: [[0, 0, 0, 1, 1, .23], [.05, .10, .19, .12, .22, 1], [.88, .10, .19, .95, .22, 1],
+                 ...[.28, .44, .60].map(x => [x, .98, .10, x + .09, 1, .15, "#87c8ab"])],
+        power_outlet: [[0, 0, 0, 1, .94, 1],
+                       ...[.25, .65].flatMap(x => [[x, .95, .35, x + .09, 1, .66, "#545c5d"],
+                                                   [x + .14, .95, .35, x + .23, 1, .66, "#545c5d"]])],
+        classical_guitar: [[.42, .20, .34, .58, .91, .93, "#7e5033"], [.35, .12, .89, .65, .90, 1, "#7e5033"],
+                           [.32, .96, .13, .68, 1, .17, "#623f2f"]],
+        electric_guitar: [[.41, .21, .31, .59, .94, .94, "#3c3335"], [.42, .12, .90, .71, .94, 1],
+                          ...[.19, .29].map(z => [.27, .95, z, .72, 1, z + .045, "#e9e1d9"])],
+        music_keyboard: [[0, 0, 0, 1, 1, .86],
+                         ...Array.from({length: 18}, (_, i) => {
+                             const x = .04 + i * .051;
+                             return [x, .38, .86, x + .047, .96, .94, "#eeede3"];
+                         }),
+                         ...Array.from({length: 17}, (_, i) => i).filter(i => ![2, 6].includes(i % 7))
+                             .map(i => [.07 + i * .051, .38, .94, .102 + i * .051, .70, 1, "#28323b"])],
+        pedestal_fan: [[.12, 0, 0, .88, 1, .055], [.46, .46, .055, .54, .55, .79],
+                       [.44, .39, .71, .56, .71, .80, "#426771"]],
+    };
+
+    const circle = (x, z, rx, rz) => Array.from({length: 20}, (_, index) => {
+        const angle = index * 2 * Math.PI / 20;
+        return [x + rx * Math.cos(angle), z + rz * Math.sin(angle)];
+    });
+    const verticalShapes = {
+        classical_guitar: [
+            [[[.40, .59], [.70, .59], [.86, .51], [.89, .42], [.74, .34], [.93, .27], [1, .17],
+              [.93, .08], [.76, .02], [.5, 0], [.24, .02], [.07, .08], [0, .17], [.07, .27],
+              [.26, .34], [.11, .42], [.14, .51], [.30, .59]], .02, .96],
+            [circle(.50, .38, .14, .054), .95, 1, "#543927"],
+        ],
+        electric_guitar: [
+            [[[.37, .50], [.44, .36], [.60, .37], [.68, .58], [.81, .49], [.80, .37], [.96, .30],
+              [1, .17], [.88, .05], [.62, 0], [.30, .01], [.08, .08], [0, .21], [.11, .32],
+              [.20, .39], [.22, .60]], .05, .95],
+        ],
+        pedestal_fan: [[circle(.5, .82, .5, .18), .35, .73, "rgba(130, 171, 174, .66)"],
+                       [circle(.5, .82, .12, .041), .73, .81, "#426771"]],
     };
 
     function bounds(points) {
@@ -186,7 +232,7 @@
         const ordered = model.objects.slice().sort((a, b) => a.position[2] - b.position[2]);
         for (const item of ordered) {
             const vertices = footprint(item).map(point);
-            const target = state.mode === "support" && catalog.objects[item.type].role === "work_surface";
+            const target = state.mode === "support" && catalog.objects[item.type].supports_objects;
             const outlined = target || item.id === state.selected;
             if (target) ctx.setLineDash([6, 4]);
             polygon(ctx, vertices, fills[item.type], outlined ? "#152f26" : "#645949", outlined ? 3 : 1);
@@ -197,6 +243,19 @@
                 ctx.setLineDash([3, 3]);
                 ctx.stroke();
                 ctx.setLineDash([]);
+            }
+            if (item.type === "power_outlet") {
+                const [x, y] = point(item.position);
+                ctx.beginPath();
+                ctx.arc(x, y, outletMarker, 0, 2 * Math.PI);
+                ctx.fillStyle = item.id === state.selected ? "#234f40" : "#f4efe6";
+                ctx.fill();
+                ctx.strokeStyle = "#545c5d";
+                ctx.lineWidth = 1.5;
+                ctx.stroke();
+                ctx.fillStyle = item.id === state.selected ? "#fff" : "#545c5d";
+                ctx.fillRect(x - 3, y - 3, 2, 6);
+                ctx.fillRect(x + 1, y - 3, 2, 6);
             }
             const [x, y] = point(footprint(item)[0]);
             ctx.fillStyle = "#24372e";
@@ -244,6 +303,16 @@
                     mesh.push({vertices: indexes.map(index => points[index]), fill: part?.[6] || fills[item.type], item});
                 }
             }
+            for (const [outline, near, far, color = fills[item.type]] of verticalShapes[item.type] || []) {
+                const sides = [near, far].map(y => projectFootprint(item, outline.map(([x]) => [x, y]))
+                    .map(([x, worldY], index) => [x, worldY, item.position[2] + outline[index][1] * item.size[2]]));
+                const [a, b] = sides;
+                for (const vertices of sides) mesh.push({vertices, fill: color, item});
+                for (let i = 0; i < a.length; i++) {
+                    const next = (i + 1) % a.length;
+                    mesh.push({vertices: [a[i], a[next], b[next], b[i]], fill: color, item});
+                }
+            }
         }
         if (!state.drag || state.drag.canvas !== viewCanvas) {
             const vertices = [...ground.flat(), ...mesh.flatMap(face => face.vertices)];
@@ -278,7 +347,7 @@
     }
 
     function surfaceAt(point) {
-        return model.objects.filter(item => catalog.objects[item.type].role === "work_surface"
+        return model.objects.filter(item => catalog.objects[item.type].supports_objects
             && item.position[2] + item.size[2] <= 1000 && inside(footprint(item), point))
             .sort((a, b) => (b.position[2] + b.size[2]) - (a.position[2] + a.size[2]))[0];
     }
@@ -330,7 +399,7 @@
                 let angle = Math.atan2(dy, dx);
                 const normal = [-dy / length, dx / length];
                 if (!inside(room.outline, [px + normal[0], py + normal[1]])) angle += Math.PI;
-                const offset = item.type === "balanced_flue_heater" ? item.size[1] / 2 : 0;
+                const offset = catalog.objects[item.type].wall_inset ? 0 : item.size[1] / 2;
                 nearest = {distance, x: Math.round(px - Math.sin(angle) * offset),
                            y: Math.round(py + Math.cos(angle) * offset),
                            rotation: (Math.round(angle * 180 / Math.PI) + 360) % 360};
@@ -529,7 +598,7 @@
         byId("drawing-tools").hidden = mode !== "draw";
         const wallObject = catalog.objects[byId("palette").value].mount === "wall";
         setStatus(mode === "draw" ? "Marcá las esquinas en el plano y cerrá el contorno."
-            : mode === "support" ? "Tocá un punto sobre la mesa o el escritorio. Esc cancela."
+            : mode === "support" ? "Tocá un punto sobre la mesa, el escritorio o la repisa. Esc cancela."
             : mode === "place" && wallObject ? "Tocá cerca de una pared para alinear el objeto."
             : mode === "place" ? "Tocá el lugar del objeto en el plano."
             : "Seleccioná un elemento. Arrastrá sus controles para cambiar las medidas o el giro.");
@@ -544,12 +613,14 @@
     }
 
     floorCanvas.addEventListener("pointerdown", event => {
-        const raw = makeProjection(floorCanvas, floorBounds, 24).back(...pointer(event, floorCanvas));
+        const projection = makeProjection(floorCanvas, floorBounds, 24);
+        const screen = pointer(event, floorCanvas);
+        const raw = projection.back(...screen);
         const [x, y] = raw.map(snap);
         const exact = raw.map(value => limit(value, -3000, 3000));
         if (state.mode === "support") {
             const item = selected(), surface = surfaceAt(exact);
-            if (!surface) return setStatus("Elegí un punto dentro de la superficie de una mesa o escritorio. Esc cancela.");
+            if (!surface) return setStatus("Elegí un punto dentro de una de las superficies marcadas. Esc cancela.");
             item.position.splice(0, 2, ...exact);
             restOn(item, surface);
             changeMode("select");
@@ -581,7 +652,13 @@
             return;
         }
         const item = model.objects.slice().reverse().sort((a, b) => b.position[2] - a.position[2])
-            .find(object => inside(footprint(object), raw))
+            .find(object => {
+                if (object.type === "power_outlet") {
+                    const [px, py] = projection.forward(...object.position);
+                    if (Math.hypot(screen[0] - px, screen[1] - py) <= outletMarker + 3) return true;
+                }
+                return inside(footprint(object), raw);
+            })
             || model.rooms.find(room => inside(room.outline, raw));
         select(item?.id);
         startDrag(event, floorCanvas, item);
