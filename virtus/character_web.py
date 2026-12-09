@@ -10,11 +10,16 @@ FORM_NAMES = {"caterpillar": "Oruga", "cocoon": "Capullo", **character.SHAPES}
 STAT_ICONS = {"skill": "◇", "state": "◒", "interest": "✧"}
 
 
+def form_name(avatar):
+    return avatar.get("name") or FORM_NAMES[avatar["shape"]]
+
+
 def portrait_image(avatar, *, css=""):
     shape = avatar["shape"]
-    url = "/personaje/sprite.png?" + urlencode({"form": shape, "palette": avatar["palette"]})
+    query = {"snapshot": avatar["snapshot_id"]} if shape == "custom" else {"form": shape, "palette": avatar["palette"]}
+    url = "/personaje/sprite.png?" + urlencode(query)
     return (f'<img class="pixel-portrait {css}" src="{escape(url)}" width="104" height="88" '
-            f'alt="{FORM_NAMES[shape]} en pixel art">')
+            f'alt="{escape(form_name(avatar))} en pixel art">')
 
 
 def spotlight(data, planning):
@@ -87,7 +92,7 @@ def stat_card(stat):
 
 def evidence_list(items):
     labels = {"checkpoint": "Checkpoint validado", "measurement": "Medición", "goal": "Objetivo declarado",
-              "context": "Nota de contexto"}
+              "context": "Nota de contexto", "dialogue": "Respuesta en la bandeja"}
     rows = []
     for item in items:
         title = escape(item["title"])
@@ -95,7 +100,7 @@ def evidence_list(items):
             ref = quote(item["goal_id"], safe="")
             title = f'<a href="/trayecto?goal={ref}">{title}</a>'
         # La referencia de una nota basta para mostrar su procedencia sin copiarla a la ficha.
-        detail = item.get("detail") if item["kind"] != "context" else None
+        detail = item.get("detail") if item["kind"] not in {"context", "dialogue"} else None
         value = (f' · {describe_value(item["value"], item["unit"])}'
                  if item.get("value") is not None else "")
         rows.append(f'<li>{title}<small>{labels[item["kind"]]} · {item["day"]}{escape(value)}'
@@ -155,18 +160,35 @@ def timeline(data):
         stamp = avatar["day"]
         when = f' · {stamp}' if stamp else ""
         cards.append(f"""<li>{portrait_image(avatar, css="timeline-thumb")}
-          <div><strong>{escape(avatar["title"])}</strong><span>{FORM_NAMES[avatar["shape"]]}{when}</span>
+          <div><strong>{escape(avatar["title"])}</strong><span>{escape(form_name(avatar))}{when}</span>
           <p>{escape(avatar["reason"])}</p></div></li>""")
-    return f"""<section class="rpg-panel rpg-timeline"><h2>Metamorfosis</h2><ol>{"".join(cards)}</ol></section>"""
+    return f"""<section class="rpg-panel rpg-timeline"><h2>Evolución del personaje</h2><ol>{"".join(cards)}</ol></section>"""
 
 
-def page(data, planning, pending_questions):
+def analysis_controls(token, analysis):
+    stages = {"pending": "Esperando al agente", "running": "Analizando", "completed": "Análisis completado",
+              "failed": "El análisis no se completó"}
+    latest = (f'<p role="status"><strong>{stages[analysis["state"]]}</strong> · {escape(analysis["requested_at"][:10])}</p>'
+              if analysis else "")
+    summary = f'<p>{escape(analysis["summary"])}</p>' if analysis and analysis["summary"] else ""
+    active = bool(analysis and analysis["state"] in {"pending", "running"})
+    button = '<a class="button" href="/personaje#analisis">Ver estado</a>' if active else f"""
+      <form action="/analisis" method="post">
+        <input type="hidden" name="csrf" value="{escape(token)}">
+        <button class="button primary" type="submit">Analizar ahora</button>
+      </form>"""
+    return f"""<section class="rpg-panel rpg-analysis" id="analisis">
+      <div><h2>Revisión de Virtus</h2><p>Pedí una revisión de tus datos, objetivos y personaje.
+        El análisis empieza cuando un agente toma la solicitud.</p>{latest}{summary}</div>{button}</section>"""
+
+
+def page(data, planning, pending_questions, token, analysis):
     avatar = data["avatar"]
-    form = FORM_NAMES[avatar["shape"]]
+    form = escape(form_name(avatar))
     profile = data["portrait"]
     title = escape(profile["title"]) if profile else form
     summary = (escape(profile["summary"]) if profile else
-               "Tus rutinas, tus objetivos y tus avances le van a dar forma a este personaje.")
+               "La oruga es el punto de partida. El agente puede imaginar cualquier forma en pixel art a partir de lo que aprenda de vos.")
     legacy = data["profile"] if not profile else None
     earlier = (f'<p class="rpg-meta">Retrato anterior · {escape(legacy["title"])}</p>' if legacy else "")
     reviewed = f'<p class="rpg-meta">Ficha revisada el {profile["day"]}</p>' if profile else ""
@@ -180,13 +202,14 @@ def page(data, planning, pending_questions):
       <section class="rpg-hero">
         <figure class="rpg-art">{portrait_image(avatar)}{reason}</figure>
         <div class="rpg-identity"><p class="rpg-kicker">Tu personaje · Nivel {data["level"]}</p>
-          <h1>{title}</h1><p class="rpg-form">{form if title != form else "Forma inicial"}</p>
+          <h1>{title}</h1><p class="rpg-form">{form if title != form else "Forma inicial" if avatar["shape"] == "caterpillar" else "Forma actual"}</p>
           <p class="rpg-description">{summary}</p>{earlier}{reviewed}
           <div class="rpg-xp"><progress value="{data["xp_in_level"]}" max="{data["xp_per_level"]}"
              aria-label="Experiencia hacia el próximo nivel"></progress>
           <p>{data["xp"]} XP en total · {data["xp_in_level"]}/{data["xp_per_level"]} hacia el próximo nivel</p></div>
         </div>
       </section>
+      {analysis_controls(token, analysis)}
       <div class="rpg-dossier">
         <section class="rpg-panel rpg-attributes"><h2>Tus estadísticas</h2>{stats_section(data["stats"])}</section>
         {state_section(planning, pending_questions)}

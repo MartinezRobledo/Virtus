@@ -1,6 +1,7 @@
 """Sprites originales de Virtus, pintados en una cuadrícula y servidos como PNG."""
 from functools import lru_cache
 from math import sin
+import re
 import struct
 import zlib
 
@@ -192,4 +193,42 @@ def render(shape="caterpillar", palette="forest"):
         cocoon(grid, palette)
     else:
         butterfly(grid, shape, palette)
+    return grid.png()
+
+
+def validate_sprite(spec):
+    if not isinstance(spec, dict):
+        raise ValueError("La forma libre necesita un dibujo en píxeles.")
+    colors, rows = spec.get("colors"), spec.get("rows")
+    if not isinstance(colors, list) or not 1 <= len(colors) <= 16 or any(
+        not isinstance(color, str) or not re.fullmatch(r"#[0-9a-fA-F]{6}", color) for color in colors
+    ):
+        raise ValueError("Usá de uno a dieciséis colores en formato #RRGGBB.")
+    if not isinstance(rows, list) or not 8 <= len(rows) <= 48 or not isinstance(rows[0], str):
+        raise ValueError("El dibujo necesita de 8 a 48 filas.")
+    width = len(rows[0])
+    symbols = "0123456789abcdef"[:len(colors)] + "."
+    if not 8 <= width <= 48 or any(
+        not isinstance(row, str) or len(row) != width or any(cell not in symbols for cell in row)
+        for row in rows
+    ) or all(set(row) <= {"."} for row in rows):
+        raise ValueError("Usá filas iguales de 8 a 48 píxeles, índices hexadecimales y punto para transparencia.")
+    return {"colors": [color.lower() for color in colors], "rows": rows}
+
+
+@lru_cache(maxsize=30)
+def render_custom(colors, rows, palette):
+    grid = Grid()
+    meadow(grid, PALETTES[palette])
+    width, height = len(rows[0]), len(rows)
+    scale = min(80 // width, 65 // height)
+    left, top = (WIDTH - width * scale) // 2, (80 - height * scale) // 2
+    for y, row in enumerate(rows):
+        for x, symbol in enumerate(row):
+            if symbol == ".":
+                continue
+            color = colors[int(symbol, 16)]
+            for dy in range(scale):
+                for dx in range(scale):
+                    grid.point(left + x * scale + dx, top + y * scale + dy, color)
     return grid.png()

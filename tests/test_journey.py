@@ -15,6 +15,7 @@ from uuid import uuid4
 from mcp import ClientSession, StdioServerParameters
 from mcp.client.stdio import stdio_client
 
+from test_character import SPRITE
 from test_monitoring import listening
 from virtus import habits, monitoring, store, web
 
@@ -95,6 +96,8 @@ class JourneyFlow(unittest.TestCase):
             with urlopen(Request(f"{url}{path}", data=data), timeout=5) as response:
                 return response.read().decode()
 
+        self.assertIn("Esperando al agente", post("/analisis", "request"))
+        self.assertIn("Esperando al agente", post("/analisis", "duplicate"))
         self.assertIn("Respuesta guardada", post("/bandeja", "reply", reply_to="question", body="Capítulo 2"))
         self.assertIn("Esperando revisión", post("/trayecto", "try-one", checkpoint_id="concepts", body="Una columna"))
         post("/trayecto", "self-reported", checkpoint_id="money", report="met")
@@ -103,6 +106,11 @@ class JourneyFlow(unittest.TestCase):
         async with self.agent() as agent:
             queue = await self.call(agent, "get_agent_work_queue")
             self.assertEqual([row["id"] for row in queue["unread_replies"]], ["reply"])
+            analysis_id = queue["requested_analysis"]["id"]
+            assigned = (await self.call(agent, "claim_requested_analysis"))["analysis"]
+            self.assertEqual(assigned["id"], analysis_id)
+            self.assertIsNone((await self.call(agent, "claim_requested_analysis"))["analysis"])
+            self.assertIn("Analizando", read("/personaje"))
             self.assertEqual({row["id"] for row in queue["pending_reviews"]}, {"try-one", "reflection"})
             await self.call(agent, "publish_agent_message", event_id="comment", kind="feedback",
                             body="El próximo ejercicio va a usar el capítulo 2.", reply_to="reply")
@@ -131,10 +139,12 @@ class JourneyFlow(unittest.TestCase):
                             checkpoint_ids=["final-db"])
             evidence = await self.call(agent, "get_character_evidence", day=day)
             self.assertIn("checkpoint:physical", {item["id"] for item in evidence["evidence"]})
+            self.assertIn("reply:reply", {item["id"] for item in evidence["evidence"]})
             snapshot = {
                 "event_id": "character-v1", "title": "Aprendiz de datos",
                 "summary": "Modelaste préstamos de una biblioteca y sostuviste una caminata.",
-                "avatar": {"shape": "scholar", "palette": "violet", "reason": "El modelo de datos guía la forma."},
+                "avatar": {"shape": "custom", "name": "Libro de datos", "palette": "violet",
+                           "reason": "El modelo de datos guía la forma.", "sprite": SPRITE},
                 "stats": [
                     {"key": "sql", "name": "SQL", "kind": "skill",
                      "summary": "Evaluación de modelado relacional.", "evidence_ids": ["checkpoint:final-db"],
@@ -152,13 +162,16 @@ class JourneyFlow(unittest.TestCase):
             self.assertEqual(character["xp"], 125)
             self.assertEqual(character["level"], 2)
             self.assertEqual(character["profile"]["checkpoint_ids"], ["final-db"])
-            self.assertEqual(character["avatar"]["shape"], "scholar")
+            self.assertEqual(character["avatar"]["name"], "Libro de datos")
             self.assertEqual([(item["name"], item["state"]) for item in character["stats"]],
                              [("SQL", "observada"), ("Resistencia", "por medir")])
             self.assertEqual(character["stats"][0]["reading"]["value"], 90)
             self.assertEqual(len((await self.call(agent, "get_checkpoint_attempts",
                                                   checkpoint_id="concepts"))["attempts"]), 2)
             self.assertEqual((await self.call(agent, "get_agent_work_queue"))["pending_reviews"], [])
+            await self.call(agent, "finish_requested_analysis", analysis_id=analysis_id, lease=assigned["lease"],
+                            state="completed", summary="Se actualizó tu ficha con las evaluaciones.")
+            self.assertIn("Análisis completado", read("/personaje"))
 
         goals = {goal["id"]: goal for goal in habits.situation(day)["goals"]}
         self.assertEqual(goals[ids["learning"]]["reached"], day)
@@ -166,9 +179,9 @@ class JourneyFlow(unittest.TestCase):
         self.assertIn("Alcanzado según tu informe", read("/trayecto"))
         self.assertIn("Capítulo 2", read("/bandeja"))
         self.assertIn("Aprendiz de datos", read("/personaje"))
-        self.assertIn("Alas de constelación", read("/personaje"))
+        self.assertIn("Libro de datos", read("/personaje"))
         self.assertIn("Tu momento actual", read("/personaje"))
-        with urlopen(url + "/personaje/sprite.png?form=scholar&palette=violet", timeout=5) as image:
+        with urlopen(url + "/personaje/sprite.png?snapshot=character-v1", timeout=5) as image:
             self.assertEqual(image.headers.get_content_type(), "image/png")
             self.assertEqual(image.read(8), b"\x89PNG\r\n\x1a\n")
         post("/trayecto", "corrected-report", checkpoint_id="money", report="progress")

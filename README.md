@@ -191,3 +191,7 @@ En el despliegue Compose, el cliente puede lanzar MCP con `docker compose exec -
 ### Ficha RPG
 
 El personaje empieza como una oruga con estadísticas por descubrir. El agente consulta `get_character_evidence` y publica atributos personales con `publish_character_snapshot`. Cada atributo tiene una clave estable, un tipo (habilidad, estado actual o interés) y referencias a los datos en los que se apoya. Para mostrar un número, la ficha toma el valor real de la medición o evaluación referenciada. Las formas especializadas requieren evidencia de al menos dos fechas distintas. Se conservan las versiones para mostrar la evolución de la forma y comparar las lecturas publicadas con la misma clave.
+
+La oruga puede evolucionar directamente a una forma original elegida por el agente. En `publish_character_snapshot`, las formas nuevas usan `shape: "custom"`, un nombre y una cuadrícula de 8 a 48 píxeles por eje. En la cuadrícula, el punto es transparente y los índices `0` a `f` seleccionan el color de la paleta suministrada.
+
+**Analizar ahora** pone una solicitud en la cola de Virtus. Un agente conectado puede verla con `get_agent_work_queue`, reservarla con `claim_requested_analysis` y publicar el resultado con `finish_requested_analysis`. El botón guarda la solicitud hasta que un cliente MCP la tome.

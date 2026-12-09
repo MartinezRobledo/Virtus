@@ -4,7 +4,7 @@ from datetime import date, datetime, timedelta
 import json
 import re
 
-from . import checkpoints, monitoring, routes, store
+from . import checkpoints, monitoring, pixel_art, routes, store
 
 XP_PER_CHECKPOINT = 25
 XP_PER_LEVEL = 100
@@ -78,6 +78,14 @@ def catalog(con, day, checkpoints_for_day):
     """, (start, day)):
         catalog[f'context:{row["id"]}'] = {"kind": "context", "day": row["day"], "title": "Nota de contexto",
                                          "detail": row["body"], "origin": row["source"]}
+    for row in con.execute("""
+        SELECT r.id, r.created_at, r.body, p.body AS question FROM agent_messages r
+        JOIN agent_messages p ON p.id=r.reply_to WHERE r.author='user' AND substr(r.created_at,1,10)<=?
+        ORDER BY r.created_at DESC LIMIT 30
+    """, (day,)):
+        catalog[f'reply:{row["id"]}'] = {"kind": "dialogue", "day": row["created_at"][:10],
+                                        "title": "Tu respuesta en la bandeja", "question": row["question"],
+                                        "detail": row["body"]}
     return catalog
 
 
@@ -118,24 +126,29 @@ def clean_stat(stat, signals):
 
 
 def stage(shape, chosen):
-    grounded = [item for item in chosen if item["kind"] in {"checkpoint", "measurement"}]
+    grounded = [item for item in chosen if item["kind"] in {"checkpoint", "measurement", "dialogue"}]
     days = {item["day"] for item in grounded}
     if shape != "caterpillar" and not grounded:
-        raise ValueError("La primera transformación requiere una medición o un hito validado.")
-    if shape in SHAPES and len(days) < 2:
+        raise ValueError("La primera transformación requiere datos observados o una respuesta del usuario.")
+    if shape not in {"caterpillar", "cocoon"} and len(days) < 2:
         raise ValueError("Una forma especializada necesita evidencia de al menos dos días distintos.")
 
 
 def publish(event_id, title, summary, avatar, stats):
     event_id = store.clean(event_id, 100)
     shape, palette = avatar["shape"], avatar["palette"]
-    if shape not in {"caterpillar", "cocoon", *SHAPES} or palette not in PALETTES:
+    if shape not in {"caterpillar", "custom"} or palette not in PALETTES:
         raise ValueError("Forma o paleta del personaje inválida.")
     if not 1 <= len(stats) <= 8 or len({stat["key"] for stat in stats}) != len(stats):
         raise ValueError("Publicá de una a ocho estadísticas con claves distintas.")
     portrait = {"title": store.clean(title, 80), "summary": store.clean(summary, 1200),
                 "avatar": {"shape": shape, "palette": "forest" if shape == "caterpillar" else palette,
                            "reason": store.clean(avatar["reason"], 420)}}
+    if shape == "custom":
+        portrait["avatar"].update(name=store.clean(avatar.get("name") or "", 65),
+                                  sprite=pixel_art.validate_sprite(avatar.get("sprite")))
+    elif avatar.get("name") or avatar.get("sprite"):
+        raise ValueError("La oruga inicial tiene su dibujo común.")
     with closing(store.connect()) as con, con:
         con.execute("BEGIN IMMEDIATE")
         previous = con.execute("SELECT * FROM character_snapshots WHERE id=?", (event_id,)).fetchone()
@@ -151,7 +164,7 @@ def publish(event_id, title, summary, avatar, stats):
             recent = con.execute("SELECT payload FROM character_snapshots ORDER BY created_at DESC, rowid DESC LIMIT 1").fetchone()
             if recent:
                 for ref, signal in json.loads(recent["payload"])["evidence"].items():
-                    if signal["kind"] in {"measurement", "context"}:
+                    if signal["kind"] in {"measurement", "context", "dialogue"}:
                         known.setdefault(ref, signal)
         normalized = [clean_stat(item, known) for item in stats]
         if len({item["name"].casefold() for item in normalized}) != len(normalized):
@@ -204,7 +217,7 @@ def overview():
     except ValueError:
         pass
     else:
-        result["avatar"] = latest["avatar"]
+        result["avatar"] = {**latest["avatar"], "snapshot_id": latest["id"]}
 
     for item in latest["stats"]:
         stat = {**item, "evidence": [{"id": key, **valid[key]} for key in item["evidence_ids"] if key in valid],
@@ -242,11 +255,21 @@ def overview():
 
 def evolution_history(history):
     steps = []
-    previous = ("caterpillar", "forest")
+    previous = ("caterpillar", "forest", None, None)
     for record in reversed(history):
         avatar = record["avatar"]
-        flag = (avatar["shape"], avatar["palette"])
+        flag = (avatar["shape"], avatar["palette"], avatar.get("name"), avatar.get("sprite"))
         if flag != previous:
-            steps.append({"day": record["day"], "title": record["title"], **avatar})
+            steps.append({"day": record["day"], "title": record["title"], **avatar, "snapshot_id": record["id"]})
         previous = flag
     return steps[::-1]
+
+
+def sprite_for(snapshot_id):
+    with closing(store.connect()) as con:
+        row = con.execute("SELECT payload FROM character_snapshots WHERE id=?", (snapshot_id,)).fetchone()
+    avatar = json.loads(row["payload"])["avatar"] if row else {}
+    if avatar.get("shape") != "custom":
+        raise ValueError("Sprite inexistente.")
+    sprite = avatar["sprite"]
+    return pixel_art.render_custom(tuple(sprite["colors"]), tuple(sprite["rows"]), avatar["palette"])

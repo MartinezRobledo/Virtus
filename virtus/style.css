@@ -297,3 +297,7 @@ textarea { resize: vertical; min-height: 72px; }
 .stat-chart { display: block; width: min(100%, 168px); aspect-ratio: 160 / 36; color: #43745c; fill: currentColor; }
 .bar nav a { white-space: nowrap; }
 @media (max-width: 600px) { .bar nav { flex-wrap: wrap; row-gap: 6px; } }
+
+.rpg-analysis { display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; }
+.rpg-analysis p { margin-top: 5px; line-height: 1.5; }
+.rpg-analysis form { margin: 0; }

@@ -5,7 +5,7 @@ from mcp.server.fastmcp import FastMCP
 from mcp.types import ToolAnnotations
 from pydantic import BaseModel, Field
 
-from . import character, checkpoints, companion, habits, monitoring, spaces, store
+from . import analysis_queue, character, checkpoints, companion, habits, monitoring, spaces, store
 
 CONNECT_INSTRUCTIONS = (
     "Al conectarte, llamá get_agent_instructions, get_agent_work_queue y get_planning_context para hoy. "
@@ -100,10 +100,17 @@ def get_character() -> dict[str, Any]:
     return character.overview()
 
 
+class PixelSprite(BaseModel):
+    colors: list[str] = Field(min_length=1, max_length=16)
+    rows: list[str] = Field(min_length=8, max_length=48)
+
+
 class CharacterAvatar(BaseModel):
-    shape: Literal["caterpillar", "cocoon", "athlete", "scholar", "creator", "explorer", "hybrid"]
+    shape: Literal["caterpillar", "custom"]
     palette: Literal["forest", "amber", "aqua", "violet"] = "forest"
     reason: str = Field(min_length=1, max_length=420)
+    name: str | None = Field(default=None, max_length=65)
+    sprite: PixelSprite | None = None
 
 
 class CharacterStat(BaseModel):
@@ -127,6 +134,19 @@ def publish_character_snapshot(event_id: str, title: str, summary: str,
                                avatar: CharacterAvatar, stats: list[CharacterStat]) -> dict[str, Any]:
     """Publica una ficha completa. Conservá las claves de atributos comparables entre revisiones."""
     return character.publish(event_id, title, summary, avatar.model_dump(), [item.model_dump() for item in stats])
+
+
+@server.tool(annotations=ToolAnnotations(destructiveHint=False, idempotentHint=False, openWorldHint=False))
+def claim_requested_analysis() -> dict[str, Any]:
+    """Reserva el análisis que el usuario pidió desde el panel. Devuelve una asignación temporal o null."""
+    return {"analysis": analysis_queue.claim()}
+
+
+@server.tool(annotations=write)
+def finish_requested_analysis(analysis_id: str, lease: str, state: Literal["completed", "failed"],
+                              summary: str) -> dict[str, Any]:
+    """Cierra una solicitud reservada con un resumen útil para el usuario."""
+    return analysis_queue.finish(analysis_id, lease, state, summary)
 
 
 @server.tool(annotations=write)
@@ -233,7 +253,9 @@ def get_agent_instructions() -> dict[str, Any]:
             "Elegí estadísticas por lo que la persona desarrolla hoy. Por ejemplo: resistencia en carrera, recuperación, SQL, Python o creatividad en un ejercicio concreto. Conservá una clave estable para poder comparar versiones. Un interés declarado puede aparecer por medir.",
             "Para un valor numérico, usá reading_id con una medición o evaluación que corresponda a la estadística, con su unidad real. Nunca deduzcas fuerza, inteligencia, creatividad o dominio de un lenguaje solo por tiempo de pantalla, una visita o un objetivo. Explicá el alcance del dato y evitá rasgos permanentes a partir de un único resultado.",
             "Usá assessment para un estado cualitativo respaldado, por ejemplo recuperación parcial, y explicá por qué en summary. Cuando solo haya una intención registrada, dejá la estadística por medir.",
-            "La oruga tiene la misma forma y color inicial en todas las fichas. Una medición o un hito validado permite un capullo. Para una forma especializada se requiere evidencia de al menos dos fechas. Elegí la silueta y la paleta según el recorrido y explicá el cambio. La experiencia sigue saliendo de checkpoints validados.",
+            "La oruga es un punto de partida común. Puede evolucionar directamente a cualquier criatura, figura u objeto original que encaje con el recorrido. Elegí su nombre y dibujá un sprite custom de 8 a 48 píxeles por eje; usá índices hexadecimales de la paleta y punto como transparencia. La forma libre requiere evidencia de al menos dos fechas distintas, como mediciones, checkpoints o respuestas del usuario.",
+            "Hacé preguntas clave en la bandeja cuando la respuesta pueda cambiar una prioridad, una estadística, un checkpoint o un elemento de la forma. Aprovechá respuestas anteriores, preguntá de a una cuando sea posible y explicá qué decisión ayuda a tomar. Las preferencias declaradas aportan contexto para el personaje.",
+            "Si get_agent_work_queue indica requested_analysis, reservá el análisis con claim_requested_analysis. Revisá los datos nuevos, el estado de los objetivos, las respuestas y el personaje. Registrá las novedades pertinentes y cerrá con finish_requested_analysis. Explicá qué cambió o qué pregunta sigue abierta.",
         ],
     }
 

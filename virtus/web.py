@@ -10,7 +10,7 @@ from pathlib import Path
 from urllib.parse import parse_qs, quote, urlsplit
 from uuid import uuid4
 
-from . import (about_web, character, character_web, checkpoints, companion, habits, journey_web, monitoring,
+from . import (about_web, analysis_queue, character, character_web, checkpoints, companion, habits, journey_web, monitoring,
                pixel_art, planning_web, route_web, space_web, spaces, store)
 
 CSS = Path(__file__).with_name("style.css")
@@ -334,11 +334,13 @@ class Handler(BaseHTTPRequestHandler):
             profile = character.overview()
             planning = habits.situation(store.now().date().isoformat())
             pending = sum(item["kind"] == "question" and not item["reply"] for item in companion.threads())
-            self.send_content(character_web.page(profile, planning, pending))
+            self.send_content(character_web.page(profile, planning, pending, self.server.csrf, analysis_queue.latest()))
         elif url.path == "/personaje/sprite.png":
             query = parse_qs(url.query)
             try:
-                sprite = pixel_art.render(query.get("form", ["caterpillar"])[0], query.get("palette", ["forest"])[0])
+                snapshot_id = query.get("snapshot", [None])[0]
+                sprite = (character.sprite_for(snapshot_id) if snapshot_id else
+                          pixel_art.render(query.get("form", ["caterpillar"])[0], query.get("palette", ["forest"])[0]))
             except ValueError:
                 self.send_content("Sprite inexistente.", "text/plain; charset=utf-8", 404)
             else:
@@ -366,7 +368,7 @@ class Handler(BaseHTTPRequestHandler):
     def do_POST(self):
         if not self.valid_host():
             return
-        if self.path not in {"/entries", "/planning", "/entorno", "/trayecto", "/bandeja"}:
+        if self.path not in {"/entries", "/planning", "/entorno", "/trayecto", "/bandeja", "/analisis"}:
             self.send_content("Página inexistente.", "text/plain; charset=utf-8", 404)
             return
         try:
@@ -382,6 +384,10 @@ class Handler(BaseHTTPRequestHandler):
             return
         if not hmac.compare_digest(form.get("csrf", "").encode(), self.server.csrf.encode()):
             self.send_content("Volvé a cargar Virtus antes de guardar.", "text/plain; charset=utf-8", 403)
+            return
+        if self.path == "/analisis":
+            analysis_queue.request()
+            self.send_content("", status=303, location="/personaje#analisis")
             return
         if self.path in {"/trayecto", "/bandeja"}:
             self.save_journey(form)

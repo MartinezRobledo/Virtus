@@ -2,7 +2,7 @@
 from contextlib import closing
 import json
 
-from . import character, checkpoints, store
+from . import analysis_queue, checkpoints, store
 
 
 def message(event_id, body, *, kind, author, goal_id=None, reply_to=None):
@@ -91,8 +91,10 @@ def work_queue(limit=40):
             WHERE a.verdict IS NULL AND c.kind IN ('learning', 'subjective')
             ORDER BY a.created_at, a.rowid LIMIT ?
         """, (limit,)).fetchall()
+        analysis = analysis_queue.pending(con)
     attempts = [{**dict(row), "spec": json.loads(row["spec"])} for row in drafts]
-    return {"unread_replies": [dict(row) for row in replies], "pending_reviews": attempts}
+    return {"unread_replies": [dict(row) for row in replies], "pending_reviews": attempts,
+            "requested_analysis": analysis_queue.public(analysis) if analysis else None}
 
 
 def decode_profile(row):
