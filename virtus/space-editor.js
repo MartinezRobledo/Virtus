@@ -6,7 +6,9 @@
     const savedField = byId("spatial-data");
     const saved = JSON.parse(savedField.value);
     const draftKey = "virtus-spatial-draft";
+    const roomViewKey = "virtus-room-view";
     let model = saved;
+    let initialRoom = "";
     try {
         if (form.dataset.restoreDraft === "1") {
             const draft = JSON.parse(sessionStorage.getItem(draftKey));
@@ -14,6 +16,8 @@
         } else {
             sessionStorage.removeItem(draftKey);
         }
+        const lastRoom = sessionStorage.getItem(roomViewKey);
+        if (model.rooms.some(room => room.id === lastRoom)) initialRoom = lastRoom;
     } catch {
         // The editor still works when browser storage is blocked.
     }
@@ -36,7 +40,7 @@
     };
     const grid = 25;
     const verticalScale = .83;
-    const state = {selected: null, mode: "select", outline: [], yaw: -.62, margin: 0, drag: null};
+    const state = {selected: null, room: initialRoom, mode: "select", outline: [], yaw: -.62, margin: 0, drag: null};
     let floorBounds, camera, hits = [];
 
     const setStatus = message => { byId("space-status").textContent = message; };
@@ -48,6 +52,12 @@
     const limit = (value, min, max) => Math.max(min, Math.min(max, Math.round(value)));
     const byObjectId = id => model.objects.find(item => item.id === id);
     const outletMarker = 8;
+    const focusedRoom = () => model.rooms.find(room => room.id === state.room);
+    const visibleRooms = () => state.room ? [focusedRoom()] : model.rooms;
+    const visibleObjects = () => {
+        const room = focusedRoom();
+        return room ? model.objects.filter(item => inside(room.outline, item.position, true)) : model.objects;
+    };
 
     function localPoint(item, [x, y]) {
         const [cx, cy] = item.position;
@@ -168,8 +178,8 @@
     }
 
     function fitFloor() {
-        const vertices = model.rooms.flatMap(room => room.outline).concat(model.objects.flatMap(footprint));
-        const [x1, y1, x2, y2] = bounds([[0, 0], [600, 420], ...vertices]);
+        const vertices = visibleRooms().flatMap(room => room.outline).concat(visibleObjects().flatMap(footprint));
+        const [x1, y1, x2, y2] = bounds(state.room ? vertices : [[0, 0], [600, 420], ...vertices]);
         const pad = 60 + state.margin;
         floorBounds = [x1 - pad, y1 - pad, x2 + pad, y2 + pad];
     }
@@ -224,14 +234,14 @@
             ctx.stroke();
         }
         ctx.font = "13px sans-serif";
-        for (const room of model.rooms) {
+        for (const room of visibleRooms()) {
             const vertices = room.outline.map(point);
             polygon(ctx, vertices, room.id === state.selected ? "#dce9da" : "rgba(230, 235, 223, .48)", "#567266", 2);
             const [left, top] = bounds(vertices);
             ctx.fillStyle = "#2b493b";
             ctx.fillText(room.label, left + 7, top + 17, 180);
         }
-        const ordered = model.objects.slice().sort((a, b) => a.position[2] - b.position[2]);
+        const ordered = visibleObjects().slice().sort((a, b) => a.position[2] - b.position[2]);
         for (const item of ordered) {
             const vertices = footprint(item).map(point);
             const target = state.mode === "support" && catalog.objects[item.type].supports_objects;
@@ -289,7 +299,7 @@
         const mesh = [];
         const ground = [];
         const average = vertices => vertices.reduce((total, point) => total + depth(point), 0) / vertices.length;
-        for (const room of model.rooms) {
+        for (const room of visibleRooms()) {
             const floor = room.outline.map(([x, y]) => [x, y, 0]);
             ground.push(floor);
             const center = average(floor);
@@ -301,7 +311,7 @@
                            fill: front ? "#aeb9a9" : "rgba(222, 229, 220, .78)", wall: true});
             });
         }
-        for (const item of model.objects) {
+        for (const item of visibleObjects()) {
             for (const part of furniture[item.type] || [undefined]) {
                 const points = boxCorners(item, part);
                 const faces = [[0, 1, 5, 4], [1, 2, 6, 5], [2, 3, 7, 6], [3, 0, 4, 7], [4, 5, 6, 7]];
@@ -368,17 +378,19 @@
         };
     }
 
-    function inside(vertices, [x, y]) {
+    function inside(vertices, [x, y], includeBoundary = false) {
         let result = false;
-        vertices.forEach(([a, b], index) => {
+        for (const [index, [a, b]] of vertices.entries()) {
             const [c, d] = vertices[(index + 1) % vertices.length];
+            if (includeBoundary && (c - a) * (y - b) === (d - b) * (x - a)
+                && Math.min(a, c) <= x && x <= Math.max(a, c) && Math.min(b, d) <= y && y <= Math.max(b, d)) return true;
             if ((b > y) !== (d > y) && x < ((c - a) * (y - b)) / (d - b) + a) result = !result;
-        });
+        }
         return result;
     }
 
     function surfaceAt(point) {
-        return model.objects.filter(item => catalog.objects[item.type].supports_objects
+        return visibleObjects().filter(item => catalog.objects[item.type].supports_objects
             && item.position[2] + item.size[2] <= 1000 && inside(footprint(item), point))
             .sort((a, b) => (b.position[2] + b.size[2]) - (a.position[2] + a.size[2]))[0];
     }
@@ -416,7 +428,7 @@
 
     function wallPlacement(item, [x, y]) {
         let nearest = null;
-        for (const room of model.rooms) {
+        for (const room of visibleRooms()) {
             room.outline.forEach(([a, b], index) => {
                 const [endX, endY] = room.outline[(index + 1) % room.outline.length];
                 const dx = endX - a, dy = endY - b;
@@ -569,7 +581,7 @@
     function syncInspector() {
         const dropdown = byId("selection");
         dropdown.replaceChildren(new Option("Elegí un ambiente u objeto", ""));
-        for (const item of [...model.rooms, ...model.objects]) dropdown.add(new Option(item.label, item.id));
+        for (const item of [...visibleRooms(), ...visibleObjects()]) dropdown.add(new Option(item.label, item.id));
         const item = selected();
         dropdown.value = item?.id || "";
         byId("element-fields").hidden = !item;
@@ -616,11 +628,38 @@
         draw();
     }
 
-    function createRoom(outline) {
-        const item = {id: makeId(), type: "other", label: `Ambiente ${model.rooms.length + 1}`, outline, height: 250};
-        model.rooms.push(item);
+    function syncRoomPicker() {
+        const picker = byId("room-view");
+        picker.replaceChildren(new Option("Todo el plano", ""));
+        for (const room of model.rooms) picker.add(new Option(room.label, room.id));
+        picker.value = state.room;
+        picker.disabled = model.rooms.length === 0;
+    }
+
+    function showRoom(id, editRoom = false) {
+        state.room = id;
+        state.selected = editRoom ? id : null;
+        state.margin = 0;
+        try {
+            sessionStorage.setItem(roomViewKey, id);
+        } catch {
+            // The view still works when browser storage is blocked.
+        }
+        syncRoomPicker();
         fitFloor();
-        select(item.id);
+        syncInspector();
+        changeMode("select");
+    }
+
+    function createRoom(outline) {
+        const type = byId("new-room-type").value;
+        const base = type === "other" ? "Ambiente" : catalog.rooms[type];
+        let label = base, number = 2;
+        while (model.rooms.some(room => room.label === label)) label = `${base} ${number++}`;
+        const item = {id: makeId(), type, label, outline, height: 250};
+        model.rooms.push(item);
+        showRoom(item.id, true);
+        setStatus(`${label} agregado. Ajustá las esquinas o colocá objetos en el ambiente.`);
     }
 
     function changeMode(mode) {
@@ -677,12 +716,16 @@
                 item.position.splice(0, 2, ...exact);
                 restOn(item, surface);
             }
+            const room = focusedRoom();
+            if (room && !inside(room.outline, item.position, true)) {
+                return setStatus("Tocá dentro del ambiente o elegí Todo el plano para colocar objetos afuera.");
+            }
             model.objects.push(item);
             changeMode("select");
             select(item.id);
             return;
         }
-        const item = model.objects.slice().reverse().sort((a, b) => b.position[2] - a.position[2])
+        const item = visibleObjects().slice().reverse().sort((a, b) => b.position[2] - a.position[2])
             .find(object => {
                 if (object.type === "power_outlet") {
                     const [px, py] = projection.forward(...object.position);
@@ -690,7 +733,7 @@
                 }
                 return inside(footprint(object), raw);
             })
-            || model.rooms.find(room => inside(room.outline, raw));
+            || visibleRooms().find(room => inside(room.outline, raw, true));
         select(item?.id);
         startDrag(event, floorCanvas, item);
     });
@@ -724,7 +767,13 @@
             }
             const point = [original[0] + dx, original[1] + dy].map(value => limit(value, -3000, 3000));
             const surface = catalog.objects[item.type].can_rest_on_surface && surfaceAt(point);
-            item.position = [...(surface ? point : point.map(snap)), item.position[2]];
+            const room = focusedRoom();
+            let target = surface ? point : point.map(snap);
+            if (room && !inside(room.outline, target, true)) {
+                if (!inside(room.outline, point, true)) return;
+                target = point;
+            }
+            item.position = [...target, item.position[2]];
             if (surface || item.support_id) restOn(item, surface);
             follow();
             draw();
@@ -741,6 +790,8 @@
 
     byId("draw-room").onclick = () => {
         if (model.rooms.length >= 24) return setStatus("El plano admite hasta 24 ambientes.");
+        if (state.mode === "draw") return;
+        showRoom("");
         changeMode("draw");
     };
     byId("undo-point").onclick = () => { state.outline.pop(); draw(); };
@@ -748,16 +799,32 @@
     byId("finish-room").onclick = () => {
         if (state.outline.length < 3) return setStatus("Marcá al menos tres vértices.");
         createRoom(state.outline.slice());
-        changeMode("select");
+    };
+    byId("room-view").onchange = event => {
+        if (state.outline.length) {
+            event.target.value = state.room;
+            return setStatus("Cerrá o cancelá el contorno antes de cambiar de ambiente.");
+        }
+        showRoom(event.target.value);
     };
     byId("default-room").onclick = () => {
         if (model.rooms.length >= 24) return setStatus("El plano admite hasta 24 ambientes.");
-        const x = model.rooms.length ? Math.max(...model.rooms.flatMap(room => room.outline.map(point => point[0]))) + 25 : 0;
-        if (x + 350 > 3000) return setStatus("Dibujá el próximo ambiente en un área libre.");
-        createRoom([[x, 0], [x + 350, 0], [x + 350, 300], [x, 300]]);
-        changeMode("select");
+        if (state.outline.length) return setStatus("Cerrá o cancelá el contorno que estás dibujando.");
+        const used = model.rooms.flatMap(room => room.outline).concat(model.objects.flatMap(footprint));
+        const [left, top, right, bottom] = bounds(used.length ? used : [[0, 0]]);
+        const width = 350, depth = 300;
+        const locations = used.length ? [[right + 25, top], [left - width - 25, top],
+                                        [left, bottom + 25], [left, top - depth - 25]] : [[0, 0]];
+        const available = locations.map(point => point.map(value => Math.round(value)))
+            .find(([x, y]) => x >= -3000 && y >= -3000 && x + width <= 3000 && y + depth <= 3000);
+        if (!available) return setStatus("Dibujá el contorno en un área libre del plano.");
+        const [x, y] = available;
+        createRoom([[x, y], [x + width, y], [x + width, y + depth], [x, y + depth]]);
     };
-    byId("add-object").onclick = () => changeMode("place");
+    byId("add-object").onclick = () => {
+        if (state.outline.length) return setStatus("Cerrá o cancelá el contorno antes de colocar objetos.");
+        changeMode("place");
+    };
     byId("pick-support").onclick = () => changeMode("support");
     byId("put-on-floor").onclick = () => {
         const item = selected(), follow = followSurface(item);
@@ -812,6 +879,7 @@
         if (!selected()) return;
         const label = event.target.value.trim();
         if (label) selected().label = label;
+        syncRoomPicker();
         syncInspector();
         draw();
     };
@@ -852,6 +920,8 @@
         const key = isRoom(item) ? "rooms" : "objects";
         model[key] = model[key].filter(entry => entry.id !== item.id);
         model.objects.filter(entry => entry.support_id === item.id).forEach(entry => restOn(entry));
+        if (item.id === state.room) return showRoom("");
+        syncRoomPicker();
         fitFloor();
         select(null);
     };
@@ -868,6 +938,7 @@
             // The form can still submit when browser storage is blocked.
         }
     });
+    syncRoomPicker();
     fitFloor();
     syncInspector();
     draw();

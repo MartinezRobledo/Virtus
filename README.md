@@ -11,7 +11,9 @@ Virtus es una app personal que combina Hábitos Atómicos con el ciclo Kaizen. C
 
 ## Entorno físico
 
-En **Entorno 3D**, trazá el perímetro de cada ambiente en el plano o empezá con un rectángulo. Colocá muebles, puertas, ventanas y otros objetos del catálogo. Seleccioná un objeto y arrastrá los controles sobre el plano para ajustar el ancho, la profundidad, la altura o el giro. Si seleccionás un ambiente, podés arrastrar sus vértices. **Propiedades** permite ingresar medidas exactas. En la vista 3D, el control ↕ cambia la altura de la base desde el piso. También podés usar las flechas arriba y abajo sobre ese control. **Guardar plano** conserva cada revisión en SQLite.
+En **Entorno 3D**, elegí un tipo y usá **Agregar ambiente** para empezar con un rectángulo en un área libre. Con **Dibujar contorno** podés marcar sus esquinas en el plano general. **Ver ambiente** alterna entre un ambiente y todo el plano. **Guardar plano** conserva todos los ambientes juntos en cada revisión.
+
+Colocá muebles, puertas, ventanas y otros objetos del catálogo. Seleccioná un objeto y arrastrá los controles sobre el plano para ajustar el ancho, la profundidad, la altura o el giro. Si seleccionás un ambiente, podés arrastrar sus vértices. **Propiedades** permite ingresar medidas exactas. En la vista 3D, el control ↕ cambia la altura de la base desde el piso. También podés usar las flechas arriba y abajo sobre ese control.
 
 Colocá o arrastrá un objeto compatible, como una computadora o un router, sobre una mesa, un escritorio o una repisa para apoyarlo. También podés seleccionarlo y usar **Apoyar sobre…** para elegir el punto de apoyo. Virtus ajusta la altura y mueve el objeto junto con el mueble. En el JSON, `support_id` identifica el mueble que lo sostiene.
 

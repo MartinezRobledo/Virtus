@@ -35,9 +35,13 @@ def page(token, error="", saved=False, restore_draft=False):
   <input type="hidden" name="version" value="{escape(str(version))}">
   <textarea id="spatial-data" name="layout" hidden>{escape(json.dumps(layout, ensure_ascii=False))}</textarea>
   <textarea id="spatial-catalog" hidden>{escape(json.dumps(spaces.catalog(), ensure_ascii=False))}</textarea>
+  <div class="spatial-toolbar spatial-rooms">
+    <label>Ver ambiente <select id="room-view"><option value="">Todo el plano</option></select></label>
+    <label>Tipo de ambiente nuevo <select id="new-room-type">{rooms}</select></label>
+    <button class="button" id="default-room" type="button">Agregar ambiente</button>
+    <button class="button" id="draw-room" type="button">Dibujar contorno</button>
+  </div>
   <div class="spatial-toolbar">
-    <button class="button" id="draw-room" type="button">Dibujar ambiente</button>
-    <button class="button" id="default-room" type="button">Agregar ambiente rectangular</button>
     <label>Objeto <select id="palette">{objects}</select></label>
     <button class="button" id="add-object" type="button">Colocar objeto</button>
     <button class="button primary" id="save-layout" type="submit">Guardar plano</button>

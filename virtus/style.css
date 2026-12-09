@@ -135,6 +135,7 @@ textarea { resize: vertical; min-height: 72px; }
 .spatial-toolbar { display: flex; flex-wrap: wrap; gap: 8px; align-items: end; }
 .spatial-toolbar label { display: grid; min-width: 130px; }
 .spatial-toolbar select { margin: 0; }
+.spatial-rooms { padding-bottom: 12px; margin-bottom: 10px; border-bottom: 1px solid var(--line); }
 .spatial-toolbar[hidden], .spatial-inspector [hidden] { display: none; }
 .spatial-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 14px; }
 .spatial-canvas { padding: 12px; }
