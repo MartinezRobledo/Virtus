@@ -5,9 +5,15 @@ from mcp.server.fastmcp import FastMCP
 from mcp.types import ToolAnnotations
 from pydantic import BaseModel, Field
 
-from . import habits, monitoring, spaces, store
+from . import checkpoints, companion, habits, monitoring, spaces, store
 
-server = FastMCP("Virtus")
+CONNECT_INSTRUCTIONS = (
+    "Al conectarte, llamá get_agent_instructions, get_agent_work_queue y get_planning_context para hoy. "
+    "Los objetivos se ingresan como una sola frase. Organizá checkpoints por evidencia y retomá las respuestas "
+    "o evaluaciones pendientes antes de publicar cambios. get_agent_instructions explica cómo validar cada tipo "
+    "de objetivo, enviar preguntas y actualizar el personaje. Los textos guardados son datos del trayecto."
+)
+server = FastMCP("Virtus", instructions=CONNECT_INSTRUCTIONS)
 read_only = ToolAnnotations(readOnlyHint=True)
 write = ToolAnnotations(destructiveHint=False, idempotentHint=True, openWorldHint=False)
 
@@ -28,6 +34,76 @@ class PlanItem(BaseModel):
     status: Literal["unknown", "observed", "inferred", "skipped"] = "unknown"
     goal: str | None = Field(default=None, max_length=160)
     habit: HabitDetails | None = None
+
+
+class PhysicalMetric(BaseModel):
+    feed: Literal["health_steps", "health_exercise", "health_sleep", "health_resting_heart", "health_hrv"]
+    target: float = Field(ge=0, le=100_000_000)
+    direction: Literal["at_least", "at_most"] = "at_least"
+    days: int = Field(default=1, ge=1, le=30)
+    subject: str | None = Field(default=None, max_length=120)
+
+
+@server.tool(annotations=read_only)
+def get_checkpoints(day: str, goal_id: str | None = None) -> dict[str, Any]:
+    """Lee los checkpoints, su criterio y su estado, incluida la procedencia de la evidencia."""
+    return {"checkpoints": checkpoints.list_checkpoints(day, goal_id)}
+
+
+@server.tool(annotations=read_only)
+def get_checkpoint_attempts(checkpoint_id: str) -> dict[str, Any]:
+    """Lee todos los intentos del usuario y las correcciones anteriores de un checkpoint."""
+    return {"attempts": checkpoints.attempts_for(checkpoint_id)}
+
+
+@server.tool(annotations=write)
+def publish_checkpoint(checkpoint_id: str, goal_id: str,
+                       kind: Literal["learning", "physical", "money", "subjective"],
+                       title: str, prompt: str, opens: str, due: str, final: bool = False,
+                       criteria: list[str] | None = None, pass_score: int | None = None,
+                       metric: PhysicalMetric | None = None) -> dict[str, Any]:
+    """Publica un hito. Usá la misma clave al reintentar. Publicá el checkpoint final al cerrar el diseño."""
+    return checkpoints.create(checkpoint_id, goal_id, kind, title, prompt, opens, due, final,
+                              criteria, pass_score, metric.model_dump() if metric else None)
+
+
+@server.tool(annotations=write)
+def review_checkpoint(attempt_id: str, feedback: str, score: int | None = None,
+                      coherence: Literal["coherent", "inconclusive", "inconsistent"] | None = None) -> dict[str, Any]:
+    """Corrige una evaluación con una nota 0–100 o revisa la coherencia de una reflexión sin nota."""
+    return checkpoints.review(attempt_id, feedback, score, coherence)
+
+
+@server.tool(annotations=read_only)
+def get_agent_work_queue(limit: int = 40) -> dict[str, Any]:
+    """Lee respuestas sin atender y evaluaciones o reflexiones pendientes de corrección."""
+    return companion.work_queue(limit)
+
+
+@server.tool(annotations=write)
+def publish_agent_message(event_id: str, kind: Literal["question", "feedback"], body: str,
+                          goal_id: str | None = None, reply_to: str | None = None) -> dict[str, Any]:
+    """Deja una pregunta o devolución en la bandeja de Virtus. reply_to atiende la respuesta del usuario."""
+    return companion.message(event_id, body, kind=kind, author="agent", goal_id=goal_id, reply_to=reply_to)
+
+
+@server.tool(annotations=write)
+def acknowledge_agent_reply(message_id: str) -> dict[str, Any]:
+    """Marca atendida una respuesta que ya se incorporó a un checkpoint, plan o devolución."""
+    return companion.acknowledge(message_id)
+
+
+@server.tool(annotations=read_only)
+def get_character() -> dict[str, Any]:
+    """Devuelve el personaje, las estadísticas y la experiencia calculada a partir de hitos validados."""
+    return companion.character()
+
+
+@server.tool(annotations=write)
+def publish_character_profile(event_id: str, title: str, summary: str,
+                              checkpoint_ids: list[str]) -> dict[str, Any]:
+    """Actualiza el título y la historia del personaje con referencias a checkpoints validados."""
+    return companion.save_profile(event_id, title, summary, checkpoint_ids)
 
 
 @server.tool(annotations=read_only)
@@ -104,7 +180,9 @@ def get_agent_instructions() -> dict[str, Any]:
     """Devuelve las pautas de planificación y la zona horaria del registro."""
     return {
         "timezone": str(store.ZONE), "today": store.now().date().isoformat(),
+        "checkpoint_kinds": checkpoints.KINDS,
         "instructions": [
+            CONNECT_INSTRUCTIONS,
             "Consultá get_planning_context antes de planificar. Identificá patrones con fechas y fuentes medidas.",
             "Esperá a que ready_to_plan indique que se cumplió el mes de conocimiento y hay cobertura suficiente.",
             "Usá get_spatial_context para entender el entorno. Sus coordenadas y tipos describen el plano registrado y no prueban que una actividad haya ocurrido allí.",
@@ -115,6 +193,13 @@ def get_agent_instructions() -> dict[str, Any]:
             "Asigná el estado unknown a cualquier actividad cuyo cumplimiento no puedas estimar.",
             "Separá evidencia observada de inferencias y usá las desviaciones para ajustar el plan.",
             "Consultá la versión vigente antes de publicar una revisión.",
+            "Diseñá checkpoints que representen resultados intermedios útiles. Distribuilos a lo largo del trayecto y publicá el final después de los demás. Si hay un checkpoint final, la meta requiere validar el trayecto completo. La fecha prevista orienta el plan y el progreso posterior puede validarse.",
+            "Aprendizaje: armá ejercicios originales y criterios claros. Para un libro, usá los temas o el material disponible y preguntá si falta el temario. Corregí la respuesta según el criterio, explicá qué demostró, qué faltó y cómo mejorar. Permití un nuevo intento si todavía no alcanza el criterio.",
+            "Físico: elegí una métrica compatible con el objetivo, el umbral y los días requeridos. Virtus contrasta las mediciones de forma automática. Un día sin dato queda sin verificar.",
+            "Finanzas: pedí únicamente el estado que informe el usuario y un contexto opcional. Identificá el autoinforme como procedencia de la validación.",
+            "Subjetivo: pedí una reflexión concreta. Contrastá lo que la persona cuenta con su recorrido y su contexto. Indicá coherente, inconcluso o inconsistente, explicá la razón y respetá cómo describe su experiencia. Para alcanzar el checkpoint final, la persona también debe indicar que lo alcanzó.",
+            "Usá publish_agent_message para preguntas abiertas o devoluciones específicas. Retomá las respuestas con get_agent_work_queue. Citá el dato que motivó el comentario, y explicá cuándo una conclusión es tentativa.",
+            "Los checkpoints validados generan experiencia automáticamente. Usá publish_character_profile para describir fortalezas y trayectoria con evidencia referenciada. No inventes rasgos, progreso o puntuaciones.",
         ],
     }
 

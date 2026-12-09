@@ -179,3 +179,11 @@ La programación del agente de IA para generar o revisar planes es independiente
 El receptor acepta además `health_resting_heart` (latidos por minuto) y `health_hrv` (RMSSD en milisegundos) en los mismos arreglos `samples` y `reports`. Las muestras puntuales usan un intervalo de un milisegundo y preservan el origen de Health Connect. Para compartir un recorrido, el recolector puede adjuntar `routes` a un lote autenticado. Cada recorrido lleva `key`, `start_ms`, `end_ms`, `observed_ms`, `title` y `points` (pares de latitud y longitud ordenados). El receptor acepta hasta tres recorridos por lote y hasta 800 puntos por recorrido. Confirma la cantidad en el campo `routes` cuando se recibe dicho arreglo y usa la clave por dispositivo para deduplicar reintentos.
 
 Actualizá el receptor antes de instalar el recolector 0.4. En el Motorola podés iniciar y terminar una grabación GPS desde Virtus Recolector o elegir un entrenamiento para compartir su recorrido desde Health Connect. El panel dibuja los recorridos localmente y muestra zonas de llegada repetidas a partir de recorridos ya compartidos.
+
+## Checkpoints, bandeja y personaje
+
+El agente recibe instrucciones al inicializar MCP. Usá `get_agent_instructions` para el detalle, `get_planning_context` para el estado de los objetivos y `get_agent_work_queue` para las respuestas y evaluaciones pendientes. La bandeja guarda el intercambio entre sesiones. El servidor MCP entrega y registra datos, y el cliente conectado aporta el modelo y decide cuándo procesar la cola.
+
+El agente publica los hitos con `publish_checkpoint`. Los de aprendizaje incluyen un ejercicio y criterios de corrección. Los físicos usan mediciones y se actualizan automáticamente. Los financieros registran el informe del usuario. Para los subjetivos, `review_checkpoint` registra una decisión de coherencia y la devolución. Un checkpoint final requiere validar el trayecto previo. Cada hito validado suma 25 XP a la estadística correspondiente y se sube de nivel cada 100 XP. El agente puede actualizar el título y la descripción del personaje con `publish_character_profile` y referencias a los hitos validados.
+
+En el despliegue Compose, el cliente puede lanzar MCP con `docker compose exec -T web python -m virtus.mcp_server` desde el directorio del despliegue. Ese proceso usa el mismo volumen SQLite que el panel.

@@ -7,10 +7,10 @@ from datetime import date, datetime, timedelta
 from html import escape
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
-from urllib.parse import parse_qs, urlsplit
+from urllib.parse import parse_qs, quote, urlsplit
 from uuid import uuid4
 
-from . import about_web, habits, monitoring, planning_web, route_web, space_web, spaces, store
+from . import about_web, checkpoints, companion, habits, journey_web, monitoring, planning_web, route_web, space_web, spaces, store
 
 CSS = Path(__file__).with_name("style.css")
 SPACE_JS = Path(__file__).with_name("space-editor.js")
@@ -235,6 +235,14 @@ def dashboard(day, token, *, notice="", error="", body="", kind="activity", entr
             </section>
         </div>
         <div class="column">
+            <section class="card">
+                <h2>Tu trayecto</h2>
+                <div class="journey-actions">
+                    <a class="button" href="/trayecto">Checkpoints</a>
+                    <a class="button" href="/bandeja">Bandeja</a>
+                    <a class="button" href="/personaje">Personaje</a>
+                </div>
+            </section>
             <section id="progreso" class="card progress">
                 <h2>Progreso del día</h2>
                 <p class="total">{observed + inferred}<small> / {len(items)}</small></p>
@@ -314,6 +322,14 @@ class Handler(BaseHTTPRequestHandler):
             self.send_content(CSS.read_bytes(), "text/css; charset=utf-8")
         elif url.path == "/space-editor.js":
             self.send_content(SPACE_JS.read_bytes(), "text/javascript; charset=utf-8")
+        elif url.path == "/trayecto":
+            query = parse_qs(url.query)
+            self.send_content(journey_web.journey(self.server.csrf, query.get("goal", [None])[0],
+                                                  saved=query.get("saved") == ["1"]))
+        elif url.path == "/bandeja":
+            self.send_content(journey_web.inbox(self.server.csrf, saved=parse_qs(url.query).get("saved") == ["1"]))
+        elif url.path == "/personaje":
+            self.send_content(journey_web.character())
         elif url.path == "/acerca-de":
             self.send_content(about_web.page())
         elif url.path == "/entorno":
@@ -337,12 +353,12 @@ class Handler(BaseHTTPRequestHandler):
     def do_POST(self):
         if not self.valid_host():
             return
-        if self.path not in {"/entries", "/planning", "/entorno"}:
+        if self.path not in {"/entries", "/planning", "/entorno", "/trayecto", "/bandeja"}:
             self.send_content("Página inexistente.", "text/plain; charset=utf-8", 404)
             return
         try:
             size = int(self.headers.get("Content-Length", 0))
-            limit = 256 * 1024 if self.path == "/entorno" else 32768
+            limit = 256 * 1024 if self.path in {"/entorno", "/trayecto", "/bandeja"} else 32768
             if not 1 <= size <= limit or self.headers.get_content_type() != "application/x-www-form-urlencoded":
                 raise ValueError
             form = {key: values[0] for key, values in parse_qs(
@@ -353,6 +369,9 @@ class Handler(BaseHTTPRequestHandler):
             return
         if not hmac.compare_digest(form.get("csrf", "").encode(), self.server.csrf.encode()):
             self.send_content("Volvé a cargar Virtus antes de guardar.", "text/plain; charset=utf-8", 403)
+            return
+        if self.path in {"/trayecto", "/bandeja"}:
+            self.save_journey(form)
             return
         if self.path == "/entorno":
             self.save_space(form)
@@ -374,6 +393,25 @@ class Handler(BaseHTTPRequestHandler):
                                         kind=kind, entry_id=entry_id), status=422)
             return
         self.send_content("", status=303, location=f"/?day={day}&saved=1#registro")
+
+    def save_journey(self, form):
+        is_checkpoint = self.path == "/trayecto"
+        goal_id = form.get("goal_id")
+        try:
+            if is_checkpoint:
+                checkpoints.submit(form["event_id"], form["checkpoint_id"], form.get("body", ""),
+                                   form.get("report") or None)
+            else:
+                companion.message(form["event_id"], form.get("body", ""), kind="reply", author="user",
+                                  reply_to=form["reply_to"])
+        except (ValueError, KeyError) as error:
+            message = str(error) if isinstance(error, ValueError) else "Completá los datos del formulario."
+            page = (journey_web.journey(self.server.csrf, goal_id, error=message, draft=form) if is_checkpoint else
+                    journey_web.inbox(self.server.csrf, error=message, draft=form))
+            self.send_content(page, status=422)
+            return
+        goal = f"&goal={quote(goal_id, safe='')}" if is_checkpoint and goal_id else ""
+        self.send_content("", status=303, location=f"{self.path}?saved=1{goal}")
 
     def save_planning(self, day, form):
         action = form.get("action")

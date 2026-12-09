@@ -2,6 +2,7 @@
 from html import escape
 from datetime import date
 from uuid import uuid4
+from urllib.parse import quote
 
 from . import habits, monitoring
 
@@ -18,6 +19,9 @@ def controls(day, token, action, goal_id=None):
 def render_goal(goal, day, token):
     priority = f'<span class="version">Orden {goal["priority"]}</span>' if goal.get("priority") else ""
     reason = f'<p>{escape(goal["priority_reason"])}</p>' if priority else ""
+    progress = goal.get("checkpoints")
+    link = (f'<a class="button" href="/trayecto?goal={quote(goal["id"], safe="")}">'
+            f'Checkpoints · {progress["verified"]}/{progress["total"]} validados</a>') if progress else ""
     numbers = ""
     if goal["unit"]:
         parts = []
@@ -58,7 +62,7 @@ def render_goal(goal, day, token):
       <article class="goal">
         <h3>{escape(goal["title"])} {priority}</h3>
         <p><strong>{"Archivado" if goal["archived"] else goal["status"]}</strong></p>
-        {reason}{numbers}{due}{inferred}<p>{escape(goal["criterion"])}</p>{date_info}{readings}{recent}{review}
+        {reason}{numbers}{due}{inferred}<p>{escape(goal["criterion"])}</p>{date_info}{readings}{recent}{link}{review}
         <form method="post" action="/planning">{controls(day, token, archive_action, goal["id"])}
           <button class="text-button" type="submit">{archive_label}</button>
         </form>

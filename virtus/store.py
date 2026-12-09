@@ -115,6 +115,29 @@ def initialize():
             );
             INSERT OR IGNORE INTO goal_intent_reviews (goal_id, day, outcome, note)
                 SELECT goal_id, day, outcome, note FROM habit_reviews;
+            CREATE TABLE IF NOT EXISTS checkpoints (
+                id TEXT PRIMARY KEY, goal_id TEXT NOT NULL REFERENCES goal_intents(id),
+                kind TEXT NOT NULL, title TEXT NOT NULL, prompt TEXT NOT NULL,
+                opens TEXT NOT NULL, due TEXT NOT NULL, spec TEXT NOT NULL,
+                final INTEGER NOT NULL DEFAULT 0, created_at TEXT NOT NULL
+            );
+            CREATE INDEX IF NOT EXISTS checkpoints_goal ON checkpoints(goal_id, due, created_at);
+            CREATE TABLE IF NOT EXISTS checkpoint_attempts (
+                id TEXT PRIMARY KEY, checkpoint_id TEXT NOT NULL REFERENCES checkpoints(id),
+                body TEXT NOT NULL, report TEXT, created_at TEXT NOT NULL,
+                verdict TEXT, score INTEGER, feedback TEXT, reviewed_at TEXT
+            );
+            CREATE INDEX IF NOT EXISTS checkpoint_attempt_date ON checkpoint_attempts(checkpoint_id, created_at);
+            CREATE TABLE IF NOT EXISTS agent_messages (
+                id TEXT PRIMARY KEY, goal_id TEXT REFERENCES goal_intents(id),
+                author TEXT NOT NULL, kind TEXT NOT NULL, body TEXT NOT NULL,
+                reply_to TEXT REFERENCES agent_messages(id), created_at TEXT NOT NULL, handled_at TEXT
+            );
+            CREATE UNIQUE INDEX IF NOT EXISTS agent_message_one_reply ON agent_messages(reply_to) WHERE author='user';
+            CREATE TABLE IF NOT EXISTS character_profiles (
+                id TEXT PRIMARY KEY, title TEXT NOT NULL, summary TEXT NOT NULL,
+                checkpoint_ids TEXT NOT NULL, created_at TEXT NOT NULL
+            );
             CREATE TABLE IF NOT EXISTS spatial_layouts (
                 version INTEGER PRIMARY KEY, payload TEXT NOT NULL, saved_at TEXT NOT NULL
             );

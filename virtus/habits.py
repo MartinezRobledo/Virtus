@@ -6,7 +6,7 @@ from contextlib import closing
 from datetime import date, datetime, timedelta
 from uuid import UUID
 
-from . import adaptation, energy, goal_metrics, monitoring, routes, spaces, store
+from . import adaptation, checkpoints, energy, goal_metrics, monitoring, routes, spaces, store
 
 BASELINE_DAYS = 3
 REVIEWS = {"done": "Lo hice", "partial": "Lo hice en parte", "missed": "No lo hice"}
@@ -154,6 +154,9 @@ def situation(day):
                    OR (feed='browser' AND end_ms>?))
         """, (upper, earliest, low)).fetchall()
         apps = sorted({row["subject"] for row in rows if row["feed"] in {"android_apps", "desktop_apps"}})
+        points = defaultdict(list)
+        for point in checkpoints.checkpoints_for(con, day):
+            points[point["goal_id"]].append(point)
         for goal in goals:
             goal.update(goal_metrics.assess(goal, day, first_day, rows, apps))
             recent = con.execute("""
@@ -161,15 +164,17 @@ def situation(day):
                 ORDER BY day DESC LIMIT 1
             """, (goal["id"], day)).fetchone()
             goal["review"] = dict(recent) if recent else None
+            checkpoints.apply_evidence(goal, points[goal["id"]])
     routines = recurrent_patterns(rows, since, day)
     pending = [goal for goal in goals if not goal["archived"] and not goal["reached"]]
-    pending.sort(key=lambda goal: (goal["due"] is None, goal["due"] or "", goal["feed"] is None,
+    pending.sort(key=lambda goal: (goal["due"] is None, goal["due"] or "",
+                                   not (goal["feed"] or goal.get("checkpoints")),
                                    goal["created_day"], goal["id"]))
     for index, goal in enumerate(pending, start=1):
         goal["priority"] = index
         if goal["due"]:
             reason = f"Fecha indicada: {goal['due']}. Entre fechas iguales, pesan la evidencia y la antigüedad."
-        elif goal["feed"]:
+        elif goal["feed"] or goal.get("checkpoints"):
             reason = "Hay un indicador disponible. Entre objetivos equivalentes, tiene prioridad el más antiguo."
         else:
             reason = "Falta una señal que permita verificar el resultado. El orden se basa en la antigüedad."
