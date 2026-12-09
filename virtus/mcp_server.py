@@ -5,7 +5,7 @@ from mcp.server.fastmcp import FastMCP
 from mcp.types import ToolAnnotations
 from pydantic import BaseModel, Field
 
-from . import habits, monitoring, store
+from . import habits, monitoring, spaces, store
 
 server = FastMCP("Virtus")
 read_only = ToolAnnotations(readOnlyHint=True)
@@ -32,8 +32,14 @@ class PlanItem(BaseModel):
 
 @server.tool(annotations=read_only)
 def get_planning_context(day: str) -> dict[str, Any]:
-    """Lee la fase, energía estimada y sus fuentes, rutinas, entorno, prioridades y evidencias."""
+    """Lee fase, energía estimada, rutinas observadas, interpretación de objetivos y evidencias."""
     return habits.situation(day)
+
+
+@server.tool(annotations=read_only)
+def get_spatial_context() -> dict[str, Any]:
+    """Lee el plano versionado, en centímetros, con objetos tipados y relaciones espaciales."""
+    return spaces.spatial_context()
 
 
 @server.tool(annotations=read_only)
@@ -98,10 +104,11 @@ def get_agent_instructions() -> dict[str, Any]:
     return {
         "timezone": str(store.ZONE), "today": store.now().date().isoformat(),
         "instructions": [
-            "Consultá get_planning_context antes de planificar. Durante conocimiento inicial, anotá patrones y pedí que la persona los confirme.",
+            "Consultá get_planning_context antes de planificar. Identificá patrones con fechas y fuentes medidas.",
+            "Usá get_spatial_context para entender el entorno. Sus coordenadas y tipos describen el plano registrado y no prueban que una actividad haya ocurrido allí.",
             "Tratá la energía estimada como una señal indirecta. Dejá la franja flexible cuando falten registros comparables.",
             "Consultá el resumen de monitoreo. Usá get_monitoring_samples para revisar la evidencia necesaria.",
-            "Priorizá los objetivos pendientes por importancia declarada, luego por fecha deseada. Proponé una acción pequeña junto a una rutina existente, con lugar, cambio físico y recompensa.",
+            "Los objetivos consisten en una frase. Ordenalos por fecha expresada, indicador disponible y antigüedad. Proponé una acción pequeña junto a una rutina observada, con lugar y una preparación física cuando el plano lo permita.",
             "Usá la revisión anterior para mantener lo que funcionó o reducir la fricción. La actividad medida puede orientar la conversación y el logro de un objetivo requiere la evidencia registrada.",
             "Asigná el estado unknown a cualquier actividad cuyo cumplimiento no puedas estimar.",
             "Separá evidencia observada de inferencias y usá las desviaciones para ajustar el plan.",

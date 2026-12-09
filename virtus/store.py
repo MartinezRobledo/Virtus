@@ -97,6 +97,21 @@ def initialize():
                 goal_id TEXT NOT NULL REFERENCES goals(id), day TEXT NOT NULL, outcome TEXT NOT NULL,
                 note TEXT NOT NULL, PRIMARY KEY(goal_id, day)
             );
+            CREATE TABLE IF NOT EXISTS goal_intents (
+                id TEXT PRIMARY KEY, created_day TEXT NOT NULL, title TEXT NOT NULL,
+                archived INTEGER NOT NULL DEFAULT 0
+            );
+            INSERT OR IGNORE INTO goal_intents (id, created_day, title, archived)
+                SELECT id, created_day, title, archived FROM goals;
+            CREATE TABLE IF NOT EXISTS goal_intent_reviews (
+                goal_id TEXT NOT NULL REFERENCES goal_intents(id), day TEXT NOT NULL, outcome TEXT NOT NULL,
+                note TEXT NOT NULL, PRIMARY KEY(goal_id, day)
+            );
+            INSERT OR IGNORE INTO goal_intent_reviews (goal_id, day, outcome, note)
+                SELECT goal_id, day, outcome, note FROM habit_reviews;
+            CREATE TABLE IF NOT EXISTS spatial_layouts (
+                version INTEGER PRIMARY KEY, payload TEXT NOT NULL, saved_at TEXT NOT NULL
+            );
         """)
 
 

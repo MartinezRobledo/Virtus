@@ -2,4 +2,5 @@
 !Dockerfile
 !virtus/
 !virtus/*.py
+!virtus/*.js
 !virtus/style.css

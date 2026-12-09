@@ -1,6 +1,7 @@
 """Prueba de integración de la interfaz, SQLite y un cliente MCP real."""
 import asyncio
 import html
+import json
 import re
 import sys
 import unittest
@@ -17,7 +18,7 @@ from uuid import uuid4
 from mcp import ClientSession, StdioServerParameters
 from mcp.client.stdio import stdio_client
 
-from virtus import habits, monitoring, store
+from virtus import habits, monitoring, spaces, store
 from virtus.web import Handler, LocalServer
 
 
@@ -37,8 +38,8 @@ class VirtusFlow(unittest.TestCase):
     def run_habit_flow(self, url, token):
         today = store.now().date()
         current = today.isoformat()
-        initial = (today - timedelta(days=2)).isoformat()
-        yesterday = (today - timedelta(days=1)).isoformat()
+        days = [today - timedelta(days=offset) for offset in (4, 3, 2, 1)]
+        initial = days[0].isoformat()
         goal_id = str(uuid4())
 
         def submit(action, day=current, **fields):
@@ -46,60 +47,132 @@ class VirtusFlow(unittest.TestCase):
             with urlopen(Request(f"{url}/planning", data=form), timeout=5) as response:
                 return response.read().decode()
 
+        with urlopen(url, timeout=5) as response:
+            page = response.read().decode()
+        self.assertIn("Conocimiento inicial", page)
+        self.assertIn("Sin estimación", page)
+        for field in ("routine", "environment", "morning", "importance", "baseline", "target", "criterion"):
+            self.assertNotIn(f'name="{field}"', page)
         with self.assertRaises(HTTPError) as blocked:
             submit("plan", version=0)
         self.assertEqual(blocked.exception.code, 422)
-        for day in (initial, yesterday, current):
-            page = submit("checkin", day, routine="Preparar café", environment="Libro en la mesa")
-        self.assertIn("Definición de objetivos", page)
-        self.assertIn("Sin estimación", page)
-        self.assertNotIn('name="morning"', page)
+
         _, phone_token = monitoring.pair("Android de prueba")
-        for day in (initial, yesterday):
-            actual_day = date.fromisoformat(day)
 
-            def reading(hour, minutes, feed, subject):
-                start = int(datetime.combine(actual_day, time(hour), store.ZONE).timestamp() * 1000)
-                end = start + minutes * 60_000
-                return {"key": f"{day}-{hour}", "feed": feed, "subject": subject,
-                        "start_ms": start, "end_ms": end, "observed_ms": end}
+        def reading(day, hour, minutes, feed, subject):
+            start = int(datetime.combine(day, time(hour), store.ZONE).timestamp() * 1000)
+            end = start + minutes * 60_000
+            return {"key": f"{day}-{start}", "feed": feed, "subject": subject,
+                    "start_ms": start, "end_ms": end, "observed_ms": end}
 
+        def steps(day, count):
+            return {**reading(day, 0, 1440, "health_steps", "Health Connect combinado"),
+                    "amount": count}
+
+        for day in days:
             monitoring.write_desktop([
-                reading(8, 20, "desktop_idle", "not-afk"),
-                reading(14, 60, "desktop_idle", "not-afk"),
-                reading(20, 90, "desktop_idle", "afk"),
+                reading(day, 8, 20, "desktop_idle", "not-afk"),
+                reading(day, 14, 60, "desktop_idle", "not-afk"),
+                reading(day, 20, 90, "desktop_idle", "afk"),
             ], [])
-            monitoring.ingest(phone_token, {"samples": [reading(8, 20, "android_apps", "com.example.app")], "reports": []})
-        inferred = habits.situation(current)["energy"]
+            monitoring.ingest(phone_token, {"samples": [
+                reading(day, 8, 20, "android_apps", "com.example.morning"),
+                reading(day, 14, 60, "android_apps", "com.example.afternoon"),
+            ], "reports": []})
+
+        data = habits.situation(current)
+        self.assertEqual(data["phase"], "Definición de objetivos")
+        inferred = data["energy"]
         self.assertEqual(inferred["confidence"], "baja")
         self.assertEqual(inferred["preferred_period"], "Tarde")
         levels = {item["period"]: item["level"] for item in inferred["periods"]}
         self.assertEqual(levels, {"Madrugada": None, "Mañana": "Baja", "Tarde": "Alta", "Noche": None})
-        goal = dict(title="Leer el libro", reason="Terminar un libro que elegí", importance=5,
-                    unit="páginas", baseline=0, target=100, criterion="Anotar la última página leída",
-                    cue="Después del café", place="Mesa del comedor", habit_action="Leer la primera línea",
-                    setup="Dejar el libro abierto", reward="Marcar el avance en el calendario")
-        page = submit("goal", initial, goal_id=goal_id, **goal)
-        self.assertIn("Prioridad actual", page)
+        self.assertIn({"label": "com.example.afternoon", "feed": "android_apps",
+                       "period": "Tarde", "days": 4}, data["routines"])
+
+        self.check_spatial_flow(url, token)
+        title = "Caminar 8000 pasos diarios durante 2 días"
+        page = submit("goal", initial, goal_id=goal_id, title=title)
+        self.assertIn("Orden 1", page)
         page = submit("plan", version=0)
         self.assertIn("Seguimiento y refinamiento", page)
-        self.assertIn("Dejar el libro abierto", page)
-        self.assertIn("Leer la primera línea", page)
-        self.assertEqual(store.get_plan(current)["items"][0]["habit"]["energy_period"], "Tarde")
+        self.assertIn("Empezar con una caminata corta", page)
+        habit = store.get_plan(current)["items"][0]["habit"]
+        self.assertEqual(habit["energy_period"], "Tarde")
+        self.assertEqual(habit["place"], "Sala")
+        self.assertIn("com.example.afternoon", habit["cue"])
         submit("review", goal_id=goal_id, outcome="missed", review="Llegué tarde")
         page = submit("plan", version=1)
         self.assertIn("Reducí el inicio a un minuto", page)
         self.assertIn("Llegué tarde", page)
         self.assertEqual(store.get_plan(current, 1)["items"][0]["minutes"], 2)
         self.assertEqual(store.get_plan(current, 2)["items"][0]["minutes"], 1)
-        submit("evidence", initial, goal_id=goal_id, value=10, evidence="Marcador en página 10")
-        page = submit("evidence", yesterday, goal_id=goal_id, value=40, evidence="Marcador en página 40")
-        forecast = (today + timedelta(days=1)).isoformat()
-        self.assertIn(f"Fecha estimada {forecast}", page)
-        self.assertIsNone(habits.situation(current)["goals"][0]["reached"])
-        page = submit("evidence", goal_id=goal_id, value=100, evidence="Terminé la última página")
-        self.assertIn(f"Alcanzado el {current}", page)
+
+        def ingest(samples):
+            monitoring.ingest(phone_token, {"samples": samples, "reports": []})
+
+        ingest([steps(days[0], 2000), steps(days[1], 4500)])
+        goal = habits.situation(current)["goals"][0]
+        self.assertEqual(goal["estimate"], today.isoformat())
+        self.assertIsNone(goal["reached"])
+        ingest([steps(days[2], 8100), steps(days[3], 8500)])
+        with urlopen(url, timeout=5) as response:
+            page = response.read().decode()
+        self.assertIn(f"Alcanzado el {days[-1]}", page)
         self.assertIn("Objetivos alcanzados", page)
+
+        submit("goal", initial, goal_id=str(uuid4()), title="Correr 30 minutos diarios")
+        submit("goal", initial, goal_id=str(uuid4()), title="Leer una novela")
+        submit("goal", initial, goal_id=str(uuid4()), title="Caminar más")
+        ingest([reading(day, 15, 35, "health_exercise", "Ciclismo · source") for day in days])
+        goals = {row["title"]: row for row in habits.situation(current)["goals"]}
+        self.assertEqual(goals["Correr 30 minutos diarios"]["evidence"], [])
+        self.assertEqual(goals["Leer una novela"]["status"], "Sin indicador verificable")
+        self.assertEqual(goals["Caminar más"]["target"], 4950)
+        self.assertIsNone(goals["Caminar más"]["reached"])
+
+    def check_spatial_flow(self, url, token):
+        rooms = [
+            {"id": "sala", "type": "living", "label": "Sala", "height": 250,
+             "outline": [[0, 0], [400, 0], [400, 300], [0, 300]]},
+            {"id": "cocina", "type": "kitchen", "label": "Cocina", "height": 250,
+             "outline": [[400, 0], [700, 0], [700, 300], [400, 300]]},
+        ]
+        objects = [
+            {"id": "puerta", "type": "door", "label": "Puerta", "position": [400, 100, 0],
+             "size": [80, 10, 200], "rotation": 90},
+            {"id": "mesa", "type": "table", "label": "Mesa", "position": [270, 100, 0],
+             "size": [100, 50, 75], "rotation": 0},
+        ]
+        layout = {"format_version": 1, "unit": "cm", "rooms": rooms, "objects": objects}
+
+        def save(model, version, csrf=token):
+            body = urlencode({"csrf": csrf, "layout": json.dumps(model), "version": version}).encode()
+            with urlopen(Request(f"{url}/entorno", data=body), timeout=5) as response:
+                return response.read().decode()
+
+        with self.assertRaises(HTTPError) as denied:
+            save(layout, 0, csrf="invalido")
+        self.assertEqual(denied.exception.code, 403)
+        self.assertIn("Plano guardado", save(layout, 0))
+        self.assertIn("Plano guardado", save(layout, 1))
+        with self.assertRaises(HTTPError) as conflict:
+            save(layout, 0)
+        self.assertEqual(conflict.exception.code, 409)
+        invalid = {**layout, "rooms": [{**rooms[0], "outline": [[0, 0], [400, 300], [400, 0], [-200, 200]]}]}
+        with self.assertRaises(HTTPError) as bad_shape:
+            save(invalid, 1)
+        self.assertEqual(bad_shape.exception.code, 422)
+        self.assertIn("data-restore-draft", bad_shape.exception.read().decode())
+        with urlopen(f"{url}/entorno.json", timeout=5) as response:
+            context = json.load(response)
+        self.assertEqual(spaces.spatial_context(), context)
+        self.assertEqual(context["version"], 1)
+        self.assertEqual(context["unit"], "cm")
+        self.assertEqual(context["rooms"][0]["floor_area_m2"], 12)
+        self.assertEqual(context["objects"][0]["role"], "access")
+        self.assertEqual(context["room_connections"], [{"door_id": "puerta", "room_ids": ["cocina", "sala"]}])
+        self.assertEqual(context["nearby"], [{"objects": ["puerta", "mesa"], "center_distance_cm": 144}])
 
     def test_web_entry_and_versioned_mcp_plan(self):
         with TemporaryDirectory() as directory, patch.object(store, "DB", Path(directory) / "virtus.sqlite3"):
@@ -145,12 +218,14 @@ class VirtusFlow(unittest.TestCase):
             tools = {tool.name for tool in (await session.list_tools()).tools}
             self.assertIn("publish_daily_plan", tools)
             self.assertIn("get_planning_context", tools)
+            self.assertIn("get_spatial_context", tools)
 
             async def call(name, args):
                 result = await session.call_tool(name, args)
                 self.assertFalse(result.isError, result.content)
                 return result.structuredContent
 
+            self.assertEqual(await call("get_spatial_context", {}), spaces.spatial_context())
             bounds = {"start": day, "end": day}
             notes = await call("get_pending_context", bounds)
             self.assertEqual([(row["id"], row["body"]) for row in notes["entries"]], [(entry_id, note)])

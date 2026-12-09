@@ -1,6 +1,7 @@
 """Interfaz local con HTML renderizado en el servidor."""
 import argparse
 import hmac
+import json
 import secrets
 from datetime import date, datetime, timedelta
 from html import escape
@@ -9,9 +10,10 @@ from pathlib import Path
 from urllib.parse import parse_qs, urlsplit
 from uuid import uuid4
 
-from . import habits, monitoring, planning_web, store
+from . import habits, monitoring, planning_web, space_web, spaces, store
 
 CSS = Path(__file__).with_name("style.css")
+SPACE_JS = Path(__file__).with_name("space-editor.js")
 DAYS = ("lunes", "martes", "miércoles", "jueves", "viernes", "sábado", "domingo")
 MONTHS = ("enero", "febrero", "marzo", "abril", "mayo", "junio", "julio", "agosto",
           "septiembre", "octubre", "noviembre", "diciembre")
@@ -190,7 +192,7 @@ def dashboard(day, token, *, notice="", error="", body="", kind="activity", entr
     <div class="shell bar-inner">
         <a class="brand" href="/" aria-label="Virtus, volver a hoy"><span class="logo" aria-hidden="true">V</span>Virtus</a>
         <nav aria-label="Secciones">
-            <a href="#planificacion">Estado y objetivos</a><a href="#plan">Plan</a><a href="#monitoreo">Monitoreo</a><a href="#historial">Historial</a>
+            <a href="#planificacion">Estado y objetivos</a><a href="/entorno">Entorno 3D</a><a href="#plan">Plan</a><a href="#monitoreo">Monitoreo</a><a href="#historial">Historial</a>
         </nav>
         <a class="button bar-action" href="#registro">＋ Registrar</a>
     </div>
@@ -278,7 +280,10 @@ class Handler(BaseHTTPRequestHandler):
         self.send_header("Content-Length", str(len(data)))
         self.send_header("Cache-Control", "no-store")
         self.send_header("X-Content-Type-Options", "nosniff")
-        self.send_header("Content-Security-Policy", "default-src 'none'; style-src 'self'; form-action 'self'; frame-ancestors 'none'; base-uri 'none'")
+        js_policy = "; script-src 'self'" if urlsplit(self.path).path == "/entorno" else ""
+        self.send_header("Content-Security-Policy",
+                         "default-src 'none'; style-src 'self'; form-action 'self'; frame-ancestors 'none'; base-uri 'none'"
+                         + js_policy)
         if location:
             self.send_header("Location", location)
         self.end_headers()
@@ -297,6 +302,13 @@ class Handler(BaseHTTPRequestHandler):
         url = urlsplit(self.path)
         if url.path == "/style.css":
             self.send_content(CSS.read_bytes(), "text/css; charset=utf-8")
+        elif url.path == "/space-editor.js":
+            self.send_content(SPACE_JS.read_bytes(), "text/javascript; charset=utf-8")
+        elif url.path == "/entorno":
+            self.send_content(space_web.page(self.server.csrf, saved=parse_qs(url.query).get("saved") == ["1"]))
+        elif url.path == "/entorno.json":
+            self.send_content(json.dumps(spaces.spatial_context(), ensure_ascii=False, indent=2),
+                              "application/json; charset=utf-8")
         elif url.path == "/":
             query = parse_qs(url.query)
             try:
@@ -313,12 +325,13 @@ class Handler(BaseHTTPRequestHandler):
     def do_POST(self):
         if not self.valid_host():
             return
-        if self.path not in {"/entries", "/planning"}:
+        if self.path not in {"/entries", "/planning", "/entorno"}:
             self.send_content("Página inexistente.", "text/plain; charset=utf-8", 404)
             return
         try:
             size = int(self.headers.get("Content-Length", 0))
-            if not 1 <= size <= 32768 or self.headers.get_content_type() != "application/x-www-form-urlencoded":
+            limit = 256 * 1024 if self.path == "/entorno" else 32768
+            if not 1 <= size <= limit or self.headers.get_content_type() != "application/x-www-form-urlencoded":
                 raise ValueError
             form = {key: values[0] for key, values in parse_qs(
                 self.rfile.read(size).decode("ascii"), keep_blank_values=True, max_num_fields=24,
@@ -328,6 +341,9 @@ class Handler(BaseHTTPRequestHandler):
             return
         if not hmac.compare_digest(form.get("csrf", "").encode(), self.server.csrf.encode()):
             self.send_content("Volvé a cargar Virtus antes de guardar.", "text/plain; charset=utf-8", 403)
+            return
+        if self.path == "/entorno":
+            self.save_space(form)
             return
 
         try:
@@ -349,8 +365,7 @@ class Handler(BaseHTTPRequestHandler):
 
     def save_planning(self, day, form):
         action = form.get("action")
-        saves = {"checkin": habits.save_checkin, "goal": habits.save_goal, "priority": habits.set_priority,
-                 "evidence": habits.save_evidence, "review": habits.save_review}
+        saves = {"goal": habits.save_goal, "review": habits.save_review}
         try:
             if action in saves:
                 saves[action](day.isoformat(), form)
@@ -367,6 +382,18 @@ class Handler(BaseHTTPRequestHandler):
         else:
             anchor = "plan" if action == "plan" else "planificacion"
             self.send_content("", status=303, location=f"/?day={day}&planning=1#{anchor}")
+
+    def save_space(self, form):
+        try:
+            spaces.save(json.loads(form["layout"]), int(form["version"]))
+        except spaces.VersionConflict as error:
+            self.send_content(space_web.page(self.server.csrf, error=str(error)), status=409)
+        except (ValueError, KeyError, RecursionError) as error:
+            message = ("No se pudo interpretar el plano." if isinstance(error, (KeyError, RecursionError, json.JSONDecodeError))
+                       else str(error))
+            self.send_content(space_web.page(self.server.csrf, error=message, restore_draft=True), status=422)
+        else:
+            self.send_content("", status=303, location="/entorno?saved=1")
 
 
 def main():

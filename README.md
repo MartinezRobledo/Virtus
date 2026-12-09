@@ -4,10 +4,16 @@ Virtus es una app personal que combina Hábitos Atómicos con el ciclo Kaizen. C
 
 ## Diagnóstico, planificación y revisión
 
-1. En **Estado de Virtus**, la observación inicial cuenta días con actividad medida o con un registro de rutina y entorno. El plan inicial se habilita a partir de tres días. La energía se estima automáticamente con actividad de computadora, uso de apps y entrenamientos de Health Connect si están disponibles. En los últimos 14 días, Virtus compara las franjas completas de seis horas según sus minutos típicos de actividad. Para comparar, necesita dos franjas con al menos diez minutos observados en dos días distintos por franja. La energía estimada se muestra con confianza baja y las franjas sin cobertura suficiente quedan sin estimación.
-2. Definí un objetivo con unidad, punto de partida, meta y criterio de comprobación. Virtus ordena los objetivos activos pendientes por importancia y luego por la fecha deseada más próxima. Sin fecha deseada, el objetivo queda detrás de otros con la misma importancia y fecha indicada.
-3. Definí una acción mínima, una rutina que le sirva de señal, un lugar, una preparación física y una recompensa. Generá el plan y revisá el resultado después de probarlo. Al refinarlo, Virtus mantiene lo que funcionó o acorta el inicio si hubo dificultades. Cada publicación conserva su versión anterior. [Hábitos Atómicos](https://jamesclear.com/habit-guide) · [Ciclo Kaizen](https://www.lean.org/lexicon-terms/pdca/)
-4. Registrá una medición y su evidencia. Virtus considera alcanzada la meta en la primera fecha cuyo valor cruza el umbral. A partir de mediciones en dos días distintos, proyecta una fecha si el ritmo observado se acerca a la meta. La proyección cambia con las mediciones posteriores.
+1. **Conocimiento inicial** reúne tres días con actividad observada. Virtus detecta actividades repetidas con los conectores y muestra el origen y la cantidad de días. La señal de energía es una estimación de confianza baja a partir de la actividad observada de la computadora, las apps y los entrenamientos disponibles. Las franjas con poca cobertura quedan sin estimación.
+2. **Objetivos** recibe una sola frase. Virtus intenta identificar un indicador verificable, el valor inicial, la meta, el criterio de cumplimiento y una fecha estimada. Tiene interpretaciones para pasos, duración del sueño, tiempo de ejercicio y uso de una app identificada. Si la frase no incluye una cantidad, la meta inicial ajusta un 10 % sobre la mediana de al menos tres días registrados. Las fechas explícitas próximas tienen prioridad, seguidas de objetivos medibles y de mayor antigüedad. Las metas sin indicador o datos suficientes muestran ese estado.
+3. **Planificación inicial** propone una acción corta, una señal recurrente si hay evidencia y una preparación del entorno si el plano contiene un objeto pertinente. En **Seguimiento y refinamiento**, la revisión opcional del experimento ajusta el tamaño de la acción. Los conectores aportan la evidencia para comprobar objetivos. [Hábitos Atómicos](https://jamesclear.com/habit-guide) · [Ciclo Kaizen](https://www.lean.org/lexicon-terms/pdca/)
+4. Virtus comprueba metas con registros de días cerrados. Un día sin registro interrumpe la secuencia requerida de mediciones. La proyección aparece si los datos observados permiten extrapolar una fecha y se recalcula a medida que llegan más mediciones.
+
+## Entorno físico
+
+En **Entorno 3D**, trazá el perímetro de cada ambiente en el plano o empezá con un rectángulo. Colocá muebles, puertas, ventanas y otros objetos del catálogo. En **Propiedades** podés ajustar las dimensiones, la posición, la altura y el giro. La vista 3D representa los mismos elementos y permite girar la cámara y mover objetos. **Guardar plano** conserva cada revisión en SQLite.
+
+**Exportar JSON** y la herramienta MCP `get_spatial_context` devuelven el plano guardado. `format_version` identifica el esquema y `version` la revisión guardada. Cada ambiente lleva un ID estable, un tipo, un perímetro ordenado `[x, y]` y altura de paredes. Cada objeto lleva su ID, un tipo de catálogo, un rol, la posición `[x, y, z]` del centro de su base, dimensiones `[ancho, profundidad, altura]` y giro de X hacia Y en grados. Los ejes y medidas se expresan en centímetros. Virtus agrega el área de cada recinto, pertenencia por centro de la base, conexiones por puertas situadas en contornos compartidos y distancias entre centros de objetos cercanos dentro de un mismo recinto. El plano describe la disposición registrada. La actividad observada proviene de los conectores.
 
 ## Abrir la app
 
@@ -17,7 +23,7 @@ Con Python 3.11 o posterior, ejecutá desde la raíz del proyecto:
 python3 -m virtus.web
 ```
 
-Abrí [Virtus](http://127.0.0.1:8765). Podés elegir una fecha, registrar actividad o contexto y revisar el plan, el historial y el progreso. La primera apertura muestra un registro vacío. El plan aparece cuando un cliente MCP lo publica.
+Abrí [Virtus](http://127.0.0.1:8765). Podés elegir una fecha, registrar actividad o contexto y revisar el plan, el historial y el progreso. La primera apertura muestra un registro vacío. El plan aparece cuando se genera en el panel o lo publica un cliente MCP.
 
 La base se guarda en `data/virtus.sqlite3`. Si querés usar otra ubicación, definí `VIRTUS_DB` con una ruta absoluta tanto para la interfaz como para MCP. La zona horaria predeterminada es Buenos Aires y se puede cambiar con `VIRTUS_TZ` antes de empezar a registrar datos.
 
@@ -60,7 +66,8 @@ Configurá el cliente para lanzar el servidor por **stdio** con el ejecutable ab
 | `get_agent_instructions` | Fecha local, zona horaria y pautas de planificación. |
 | `get_activity_history` | Actividades y notas en un rango de fechas inclusivo. |
 | `get_pending_context` | Notas pendientes de un rango de fechas. |
-| `get_planning_context` | Fase, energía, rutinas, entorno, objetivos ordenados, estimaciones y evidencias. |
+| `get_planning_context` | Fase, energía, rutinas, resumen del plano, objetivos ordenados, estimaciones y evidencias. |
+| `get_spatial_context` | Geometría versionada, tipos de objetos, pertenencia, conexiones y proximidad. |
 | `save_activity` | Guarda una actividad. Usá el mismo `event_id` al reintentar el mismo registro. |
 | `mark_context_processed` | Marca una nota como procesada. |
 | `get_daily_plan` | Lee el plan vigente de una fecha o, si se indica, una versión anterior. |
@@ -78,7 +85,7 @@ Las pruebas usan bases temporales. Verifican que un cliente MCP publique y revis
 
 ## Alcance de esta versión
 
-El registro manual, las notas de voz y el monitoreo automático alimentan el diagnóstico y el plan. El panel permite generar y refinar un plan básico a partir de las observaciones y revisiones. El servidor MCP funciona con clientes locales compatibles con stdio. La ejecución programada con ChatGPT queda pendiente.
+El monitoreo automático alimenta el diagnóstico. Las notas y revisiones aportan contexto para el plan. El panel permite generar y refinar un plan básico a partir de las observaciones y revisiones. El servidor MCP funciona con clientes locales compatibles con stdio. La ejecución programada con ChatGPT queda pendiente.
 
 ## Flujo de Git
 

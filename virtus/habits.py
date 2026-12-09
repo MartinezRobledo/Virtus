@@ -1,21 +1,14 @@
-"""Diagnóstico personal, objetivos medibles y revisiones del hábito."""
-import math
-from collections import Counter
+"""Diagnóstico a partir de los conectores y planificación de objetivos."""
+import re
+from collections import defaultdict
 from contextlib import closing
 from datetime import date, datetime, timedelta
 from uuid import UUID
 
-from . import energy, monitoring, store
+from . import energy, goal_metrics, monitoring, spaces, store
 
 BASELINE_DAYS = 3
 REVIEWS = {"done": "Lo hice", "partial": "Lo hice en parte", "missed": "No lo hice"}
-
-
-def bounded_integer(value, low, high):
-    number = int(value)
-    if not low <= number <= high:
-        raise ValueError(f"Ingresá un entero entre {low} y {high}.")
-    return number
 
 
 def observed_day(day):
@@ -25,75 +18,24 @@ def observed_day(day):
     return day
 
 
-def save_checkin(day, form):
-    day = observed_day(day)
-    routine = store.clean(form["routine"], 240)
-    environment = store.clean(form["environment"], 360)
-    with closing(store.connect()) as con, con:
-        con.execute("""
-            INSERT INTO checkins (day, routine, environment) VALUES (?, ?, ?)
-            ON CONFLICT(day) DO UPDATE SET routine=excluded.routine, environment=excluded.environment
-        """, (day, routine, environment))
-
-
-def parse_measure(value):
-    number = float(value)
-    if not math.isfinite(number) or abs(number) > 1_000_000_000:
-        raise ValueError("Ingresá una medición finita de hasta mil millones.")
-    return number
-
-
 def save_goal(day, form):
     day = observed_day(day)
     goal_id = str(UUID(form["goal_id"]))
-    due = store.day_key(form["due"]) if form.get("due") else None
-    if due and due < day:
-        raise ValueError("La fecha deseada debe ser igual o posterior a la de inicio.")
-    baseline, target = (parse_measure(form[field]) for field in ("baseline", "target"))
-    if baseline == target:
-        raise ValueError("Elegí una meta distinta de tu medición inicial.")
-    lengths = {"title": 100, "reason": 240, "unit": 32, "criterion": 240,
-               "cue": 90, "place": 90, "habit_action": 100, "setup": 220, "reward": 120}
-    values = {field: store.clean(form[field], limit) for field, limit in lengths.items()}
-    priority = bounded_integer(form["importance"], 1, 5)
+    title = store.clean(form["title"], 240)
     with closing(store.connect()) as con, con:
         con.execute("""
-            INSERT INTO goals (id, created_day, title, reason, importance, due, unit, baseline, target,
-                criterion, cue, place, action, setup, reward)
-            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+            INSERT INTO goal_intents (id, created_day, title) VALUES (?, ?, ?)
             ON CONFLICT(id) DO NOTHING
-        """, (goal_id, day, values["title"], values["reason"], priority, due, values["unit"], baseline,
-              target, *(values[field] for field in ("criterion", "cue", "place", "habit_action", "setup", "reward"))))
+        """, (goal_id, day, title))
+        saved = con.execute("SELECT title,created_day FROM goal_intents WHERE id=?", (goal_id,)).fetchone()
+        if (saved["title"], saved["created_day"]) != (title, day):
+            raise ValueError("Ese identificador ya corresponde a otro objetivo.")
 
 
 def set_archived(goal_id, archived):
     with closing(store.connect()) as con, con:
-        if not con.execute("UPDATE goals SET archived=? WHERE id=?", (archived, goal_id)).rowcount:
+        if not con.execute("UPDATE goal_intents SET archived=? WHERE id=?", (archived, goal_id)).rowcount:
             raise ValueError("Objetivo inexistente.")
-
-
-def set_priority(day, form):
-    priority = bounded_integer(form["importance"], 1, 5)
-    due = store.day_key(form["due"]) if form.get("due") else None
-    with closing(store.connect()) as con, con:
-        con.execute("BEGIN IMMEDIATE")
-        require_goal(con, form["goal_id"], day)
-        goal = con.execute("SELECT created_day FROM goals WHERE id=?", (form["goal_id"],)).fetchone()
-        if due and due < goal["created_day"]:
-            raise ValueError("La fecha deseada debe ser igual o posterior a la de inicio.")
-        con.execute("UPDATE goals SET importance=?, due=? WHERE id=?", (priority, due, form["goal_id"]))
-
-
-def save_evidence(day, form):
-    day = observed_day(day)
-    value = parse_measure(form["value"])
-    note = store.clean(form["evidence"], 500)
-    with closing(store.connect()) as con, con:
-        require_goal(con, form["goal_id"], day)
-        con.execute("""
-            INSERT INTO goal_evidence VALUES (?, ?, ?, ?) ON CONFLICT(goal_id, day)
-            DO UPDATE SET value=excluded.value, note=excluded.note
-        """, (form["goal_id"], day, value, note))
 
 
 def save_review(day, form):
@@ -103,119 +45,129 @@ def save_review(day, form):
         raise ValueError("Elegí el resultado del hábito.")
     note = store.clean(form["review"], 400)
     with closing(store.connect()) as con, con:
-        require_goal(con, form["goal_id"], day)
+        if not con.execute("SELECT 1 FROM goal_intents WHERE id=? AND created_day<=? AND archived=0",
+                           (form["goal_id"], day)).fetchone():
+            raise ValueError("Elegí un objetivo activo para esta fecha.")
         con.execute("""
-            INSERT INTO habit_reviews VALUES (?, ?, ?, ?) ON CONFLICT(goal_id, day)
+            INSERT INTO goal_intent_reviews VALUES (?, ?, ?, ?) ON CONFLICT(goal_id, day)
             DO UPDATE SET outcome=excluded.outcome, note=excluded.note
         """, (form["goal_id"], day, outcome, note))
 
 
-def require_goal(con, goal_id, day):
-    if not con.execute("SELECT 1 FROM goals WHERE id=? AND created_day<=? AND archived=0",
-                       (goal_id, day)).fetchone():
-        raise ValueError("Elegí un objetivo activo para esta fecha.")
-
-
-def progress(goal, rows, day):
-    direction = 1 if goal["target"] > goal["baseline"] else -1
-    current = rows[-1]["value"] if rows else goal["baseline"]
-    reached = next((dict(row) for row in rows if direction * (row["value"] - goal["target"]) >= 0), None)
-    estimate = None
-    estimate_reason = "Hace falta evidencia medida en dos fechas distintas."
-    if reached:
-        estimate_reason = "El valor registrado alcanzó la meta."
-    elif len(rows) >= 2:
-        first, latest = rows[0], rows[-1]
-        elapsed = (date.fromisoformat(latest["day"]) - date.fromisoformat(first["day"])).days
-        rate = direction * (latest["value"] - first["value"]) / elapsed
-        estimate_reason = "El ritmo observado todavía no se acerca a la meta."
-        if rate > 0:
-            remaining_days = direction * (goal["target"] - current) / rate
-            last_day = date.fromisoformat(latest["day"])
-            estimate_reason = "El ritmo medido proyecta una fecha demasiado lejana para calcularla."
-            if 0 < remaining_days <= (date.max - last_day).days:
-                days = math.ceil(remaining_days)
-                estimate = (last_day + timedelta(days=days)).isoformat()
-                estimate_reason = f"Proyección desde {latest['day']} con un ritmo observado de {rate:.3g} {goal['unit']} por día."
-                if estimate < day:
-                    estimate = None
-                    estimate_reason = "La proyección quedó atrás. Registrá una medición más reciente."
-    return {"current": current, "reached": reached, "estimate": estimate, "estimate_reason": estimate_reason,
-            "latest_evidence": dict(rows[-1]) if rows else None}
+def recurrent_patterns(rows, since, day):
+    occurrences = defaultdict(set)
+    for row in rows:
+        if row["feed"] not in {"desktop_apps", "android_apps", "browser", "health_exercise"}:
+            continue
+        local = datetime.fromtimestamp(row["start_ms"] / 1000, store.ZONE)
+        observed = local.date().isoformat()
+        if since <= observed <= day and row["end_ms"] - row["start_ms"] >= 2 * 60_000:
+            period = energy.PERIODS[local.hour // energy.HOURS_PER_PERIOD]
+            occurrences[(row["feed"], row["subject"], period)].add(observed)
+    patterns = [
+        {"label": subject, "feed": feed, "period": period, "days": len(dates)}
+        for (feed, subject, period), dates in occurrences.items() if len(dates) >= 2
+    ]
+    patterns.sort(key=lambda item: (-item["days"], item["feed"], item["label"].casefold(), item["period"]))
+    return patterns[:8]
 
 
 def situation(day):
     day = store.day_key(day)
     since = max(date(1900, 1, 1), date.fromisoformat(day) - timedelta(days=13)).isoformat()
-    with closing(store.connect()) as con:
-        checkins = [dict(row) for row in con.execute("""
-            SELECT day, routine, environment FROM checkins WHERE day<=? ORDER BY day DESC
-        """, (day,))]
-        goals = [dict(row) for row in con.execute("""
-            SELECT * FROM goals WHERE created_day<=? ORDER BY importance DESC, due IS NULL, due, created_day, id
-        """, (day,))]
-        for goal in goals:
-            observed = con.execute("SELECT day,value,note FROM goal_evidence WHERE goal_id=? AND day<=? ORDER BY day",
-                                   (goal["id"], day)).fetchall()
-            goal.update(progress(goal, observed, day))
-            review = con.execute("SELECT day,outcome,note FROM habit_reviews WHERE goal_id=? AND day<=? ORDER BY day DESC LIMIT 1",
-                                 (goal["id"], day)).fetchone()
-            goal["review"] = dict(review) if review else None
-    recent = [item for item in checkins if item["day"] >= since]
     inferred = energy.estimate(since, day)
-    routines = Counter(item["routine"].strip().casefold() for item in recent)
-    repeated = [{"routine": routine, "days": days} for routine, days in routines.most_common() if days >= 2][:5]
-    low, end = monitoring.day_range(since, day)
     with closing(store.connect()) as con:
-        apps = con.execute("""
-            SELECT subject, start_ms FROM monitor_samples
-            WHERE feed IN ('desktop_apps', 'android_apps') AND start_ms>=? AND start_ms<?
-        """, (low, end)).fetchall()
-    active_days = {}
-    for app in apps:
-        from_day = datetime.fromtimestamp(app["start_ms"] / 1000, store.ZONE).date().isoformat()
-        active_days.setdefault(app["subject"], set()).add(from_day)
-    signals = [{"app": app, "days": len(days)} for app, days in active_days.items() if len(days) >= 2]
-    signals.sort(key=lambda item: (-item["days"], item["app"].casefold()))
-    priorities = [goal for goal in goals if not goal["archived"] and not goal["reached"]]
-    baseline = len(set(inferred["observed_dates"]) | {item["day"] for item in checkins})
+        goals = [dict(row) for row in con.execute("""
+            SELECT id,created_day,title,archived FROM goal_intents WHERE created_day<=? ORDER BY created_day,id
+        """, (day,))]
+        first_day = date.fromisoformat(min([since, *(goal["created_day"] for goal in goals)]))
+        first_day = max(date(1900, 1, 1), first_day - timedelta(days=7)).isoformat()
+        low, upper = monitoring.day_range(since, day)
+        earliest = min(low, goal_metrics.last_timestamp(date.fromisoformat(first_day)))
+        rows = con.execute("""
+            SELECT feed,subject,start_ms,end_ms,amount,observed_ms FROM monitor_samples
+            WHERE start_ms<? AND end_ms>?
+              AND (feed IN ('android_apps','desktop_apps','health_steps','health_sleep','health_exercise')
+                   OR (feed='browser' AND end_ms>?))
+        """, (upper, earliest, low)).fetchall()
+        apps = sorted({row["subject"] for row in rows if row["feed"] in {"android_apps", "desktop_apps"}})
+        for goal in goals:
+            goal.update(goal_metrics.assess(goal, day, first_day, rows, apps))
+            recent = con.execute("""
+                SELECT day,outcome,note FROM goal_intent_reviews WHERE goal_id=? AND day<=?
+                ORDER BY day DESC LIMIT 1
+            """, (goal["id"], day)).fetchone()
+            goal["review"] = dict(recent) if recent else None
+    routines = recurrent_patterns(rows, since, day)
+    pending = [goal for goal in goals if not goal["archived"] and not goal["reached"]]
+    pending.sort(key=lambda goal: (goal["due"] is None, goal["due"] or "", goal["feed"] is None,
+                                   goal["created_day"], goal["id"]))
+    for index, goal in enumerate(pending, start=1):
+        goal["priority"] = index
+    baseline = len(inferred["observed_dates"])
     has_plan = bool(store.get_plan(day) or store.last_plan_day(day))
     ready = baseline >= BASELINE_DAYS or has_plan
     if not ready:
         phase = "Conocimiento inicial"
-    elif not priorities and any(goal["reached"] and not goal["archived"] for goal in goals):
+    elif not pending and any(goal["reached"] and not goal["archived"] for goal in goals):
         phase = "Objetivos alcanzados"
-    elif not priorities:
+    elif not pending:
         phase = "Definición de objetivos"
     elif not has_plan:
         phase = "Planificación inicial"
     else:
         phase = "Seguimiento y refinamiento"
-    return {"day": day, "phase": phase, "checkins": len(checkins), "required_days": BASELINE_DAYS,
-            "observation_days": baseline, "ready_to_plan": ready,
-            "today": checkins[0] if checkins and checkins[0]["day"] == day else None,
-            "recent_checkins": recent, "energy": inferred, "routines": repeated, "signals": signals[:5],
-            "goals": goals, "priority_id": priorities[0]["id"] if priorities else None}
+    shape = spaces.latest()
+    return {"day": day, "phase": phase, "required_days": BASELINE_DAYS,
+            "observation_days": baseline, "ready_to_plan": ready, "energy": inferred, "routines": routines,
+            "space": {"version": shape["version"], "rooms": len(shape["rooms"]), "objects": len(shape["objects"])},
+            "goals": pending + [goal for goal in goals if "priority" not in goal],
+            "priority_id": pending[0]["id"] if pending else None}
 
 
 def propose_plan(day, expected_version):
     data = situation(day)
     if not data["ready_to_plan"]:
-        raise ValueError(f"Hacen falta {BASELINE_DAYS} días de observación para generar el plan inicial.")
-    selected = next((goal for goal in data["goals"] if goal["id"] == data["priority_id"]), None)
-    if selected is None:
-        raise ValueError("Registrá un objetivo medible activo antes de generar un plan.")
-    review = selected["review"]
-    minutes = 1 if review and review["outcome"] in {"partial", "missed"} else 2
+        raise ValueError(f"Hacen falta {BASELINE_DAYS} días con actividad observada para generar el plan inicial.")
+    if data["priority_id"] is None:
+        raise ValueError("Registrá un objetivo pendiente antes de generar un plan.")
+    goal = data["goals"][0]
     preferred = data["energy"]["preferred_period"]
-    environment = data["recent_checkins"][0]["environment"][:140] if data["recent_checkins"] else ""
-    focus = "Probá un inicio de dos minutos al terminar tu rutina."
-    if environment:
-        focus += f" Entorno observado: {environment}"
+    text = goal_metrics.plain(goal["title"])
+    if goal["feed"] == "health_steps":
+        action, object_types = "Empezar con una caminata corta", {"door"}
+    elif goal["feed"] == "health_sleep":
+        action, object_types = "Empezar la preparación para dormir", {"bed"}
+        preferred = "Noche"
+    elif goal["feed"] == "health_exercise":
+        action, object_types = "Hacer el primer movimiento del entrenamiento", {"fitness"}
+    elif goal["feed"] == "screen":
+        action, object_types = "Preparar el bloque de uso de la aplicación", {"desk", "computer"}
+    elif re.search(r"\b(lectura|leer|libros?)\b", text):
+        action, object_types = "Abrir el libro y leer la primera línea", {"book", "shelf"}
+    else:
+        action, object_types = "Dedicar dos minutos a un primer paso del objetivo", set()
+    layout = spaces.spatial_context()
+    chosen = next((item for item in layout["objects"] if item["type"] in object_types and item["room_ids"]), None)
+    room = next((room["label"] for room in layout["rooms"] if chosen and room["id"] in chosen["room_ids"]), None)
+    cue = "Al comenzar una franja disponible"
+    if preferred:
+        cue = f"Al comenzar la franja de {preferred.lower()}"
+    anchor = next((item for item in data["routines"]
+                   if item["period"] == preferred and item["feed"] in {"android_apps", "desktop_apps"}), None)
+    if anchor:
+        cue = f'Al terminar de usar {anchor["label"][:60]}'
+    setup = f"Dejá {chosen['label']} preparado en {room}." if chosen else "Dejá a mano lo necesario para la primera acción."
+    if not preferred and not room:
+        cue = "Al comenzar el próximo bloque disponible"
+    review = goal["review"]
+    minutes = 1 if review and review["outcome"] in {"partial", "missed"} else 2
+    focus = "Probá una acción mínima vinculada con el objetivo actual."
     if review:
-        detail = "Reducí el inicio a un minuto y revisá el obstáculo." if minutes == 1 else "Repetí lo que funcionó."
+        detail = "Reducí el inicio a un minuto." if minutes == 1 else "Repetí lo que funcionó."
         focus = f"{detail} Última revisión: {review['note'][:175]}"
-    item = {"title": selected["action"], "minutes": minutes, "goal": selected["title"],
-            "habit": {"goal_id": selected["id"], "cue": selected["cue"], "place": selected["place"], "setup": selected["setup"],
-                      "reward": selected["reward"], "energy_period": preferred}}
+    title = goal["title"] if len(goal["title"]) <= 160 else goal["title"][:159].rstrip() + "…"
+    item = {"title": action, "minutes": minutes, "goal": title,
+            "habit": {"goal_id": goal["id"], "cue": cue, "place": room or "Lugar por identificar en el plano",
+                      "setup": setup, "reward": "Marcá el cierre con una pausa breve.", "energy_period": preferred}}
     return store.publish_plan(day, focus, [item], expected_version)
