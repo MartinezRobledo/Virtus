@@ -2,7 +2,7 @@
 import json
 from contextlib import closing
 from itertools import combinations
-from math import dist
+from math import cos, dist, radians, sin
 
 from . import store
 
@@ -12,9 +12,12 @@ ROOMS = {
 }
 OBJECTS = {
     "desk": ("Escritorio", [120, 60, 75], "work_surface"),
+    "corner_desk": ("Escritorio en L · retorno izquierdo", [160, 140, 75], "work_surface"),
+    "corner_desk_right": ("Escritorio en L · retorno derecho", [160, 140, 75], "work_surface"),
     "chair": ("Silla", [48, 48, 88], "seating"),
     "bed": ("Cama", [145, 200, 55], "sleep"),
     "sofa": ("Sillón", [180, 80, 80], "seating"),
+    "armchair": ("Poltrona individual", [85, 90, 90], "seating"),
     "table": ("Mesa", [120, 75, 75], "work_surface"),
     "shelf": ("Estante", [90, 36, 175], "storage"),
     "computer": ("Computadora", [45, 28, 38], "screen"),
@@ -23,10 +26,21 @@ OBJECTS = {
     "fitness": ("Equipo de ejercicio", [90, 90, 40], "exercise"),
     "door": ("Puerta", [80, 10, 205], "access"),
     "window": ("Ventana", [100, 10, 100], "daylight"),
+    "picture_window": ("Ventanal", [240, 12, 200], "daylight"),
+    "balanced_flue_heater": ("Estufa de tiro balanceado", [56, 17, 65], "heating"),
     "lamp": ("Lámpara", [30, 30, 140], "lighting"),
     "plant": ("Planta", [40, 40, 75], "plant"),
     "other": ("Otro objeto", [60, 60, 60], "other"),
 }
+
+RECTANGLE = [[0, 0], [1, 0], [1, 1], [0, 1]]
+RETURN_DEPTH = .4
+LEFT_RETURN = [[0, 0], [1, 0], [1, RETURN_DEPTH], [RETURN_DEPTH, RETURN_DEPTH], [RETURN_DEPTH, 1], [0, 1]]
+FOOTPRINTS = {
+    "corner_desk": LEFT_RETURN,
+    "corner_desk_right": [[1 - x, y] for x, y in reversed(LEFT_RETURN)],
+}
+WALL_OBJECTS = {"window": 90, "picture_window": 25, "balanced_flue_heater": 20}
 
 
 class VersionConflict(ValueError):
@@ -35,7 +49,10 @@ class VersionConflict(ValueError):
 
 def catalog():
     return {"rooms": ROOMS, "objects": {
-        key: {"label": label, "size": size, "role": role}
+        key: {"label": label, "size": size, "role": role,
+              "footprint": FOOTPRINTS.get(key, RECTANGLE), "base_height": WALL_OBJECTS.get(key, 0),
+              "mount": "wall" if key in WALL_OBJECTS else None,
+              "return_width_ratio": RETURN_DEPTH if key in FOOTPRINTS else None}
         for key, (label, size, role) in OBJECTS.items()
     }}
 
@@ -160,7 +177,16 @@ def spatial_context():
         x, y, _ = item["position"]
         matches = [room["id"] for room in sorted(rooms, key=lambda room: room["floor_area_m2"])
                    if contains(room["outline"], x, y)]
-        objects.append({**item, "role": OBJECTS[item["type"]][2], "room_ids": matches})
+        width, depth, _ = item["size"]
+        angle = radians(item["rotation"])
+        outline = FOOTPRINTS.get(item["type"], RECTANGLE)
+        footprint = []
+        for a, b in outline:
+            u, v = (a - .5) * width, (b - .5) * depth
+            footprint.append([round(x + u * cos(angle) - v * sin(angle), 2),
+                              round(y + u * sin(angle) + v * cos(angle), 2)])
+        objects.append({**item, "role": OBJECTS[item["type"]][2], "room_ids": matches,
+                        "footprint": footprint, "mount": "wall" if item["type"] in WALL_OBJECTS else None})
     nearby = []
     for a, b in combinations(objects, 2):
         if set(a["room_ids"]).intersection(b["room_ids"]):

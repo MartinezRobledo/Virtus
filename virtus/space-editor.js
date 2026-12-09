@@ -22,10 +22,12 @@
     const viewCanvas = byId("perspective-view");
     const fields = ["x", "y", "z", "width", "depth", "height", "rotation"];
     const fills = {
-        desk: "#ad7c57", table: "#ad7c57", chair: "#717e5d", computer: "#3f525d",
-        bed: "#7c9bc0", sofa: "#7ea58b", shelf: "#b7815a", book: "#ba654d",
+        desk: "#647c8c", corner_desk: "#647c8c", corner_desk_right: "#647c8c", table: "#ad7c57",
+        chair: "#717e5d", computer: "#3f525d", bed: "#7c9bc0", sofa: "#7ea58b",
+        armchair: "#a97a83", shelf: "#b7815a", book: "#ba654d",
         television: "#435462", fitness: "#867bb3", door: "#b78457", window: "#8fc4d7",
-        lamp: "#e6b463", plant: "#628b65", other: "#b28d77",
+        picture_window: "#63aac4", balanced_flue_heater: "#d3b8a0", lamp: "#e6b463",
+        plant: "#628b65", other: "#b28d77",
     };
     const grid = 25;
     const state = {selected: null, mode: "select", outline: [], yaw: -.62, margin: 0, drag: null};
@@ -37,32 +39,69 @@
     const selected = () => [...model.rooms, ...model.objects].find(item => item.id === state.selected);
     const isRoom = item => Boolean(item?.outline);
 
-    function boxCorners(item, part = [0, 0, 0, 1, 1, 1]) {
-        const [x, y, z] = item.position;
-        const [width, depth, height] = item.size;
-        const [left, front, bottom, right, back, top] = part;
+    function projectFootprint(item, outline) {
+        const [x, y] = item.position;
+        const [width, depth] = item.size;
         const angle = item.rotation * Math.PI / 180;
         const cos = Math.cos(angle), sin = Math.sin(angle);
-        const floor = [[left, front], [right, front], [right, back], [left, back]].map(([a, b]) => {
+        return outline.map(([a, b]) => {
             const u = (a - .5) * width, v = (b - .5) * depth;
-            return [x + u * cos - v * sin, y + u * sin + v * cos, z + height * bottom];
+            return [x + u * cos - v * sin, y + u * sin + v * cos];
         });
-        return [...floor, ...floor.map(([u, v]) => [u, v, z + height * top])];
+    }
+
+    function footprint(item) {
+        return projectFootprint(item, catalog.objects[item.type].footprint);
+    }
+
+    function boxCorners(item, [left, front, bottom, right, back, top] = [0, 0, 0, 1, 1, 1]) {
+        const z = item.position[2], height = item.size[2];
+        const corners = projectFootprint(item, [[left, front], [right, front], [right, back], [left, back]]);
+        return [...corners.map(([x, y]) => [x, y, z + height * bottom]),
+                ...corners.map(([x, y]) => [x, y, z + height * top])];
     }
 
     // The display uses proportions within each object's measured bounding box.
     const legs = top => [[.07, .08], [.84, .08], [.07, .83], [.84, .83]]
         .map(([x, y]) => [x, y, 0, x + .09, y + .09, top]);
     const table = [...legs(.9), [0, 0, .9, 1, 1, 1]];
+    const drawerUnit = [
+        [.69, .05, 0, .97, .85, .92],
+        ...[.24, .48, .72].map(z => [.77, .85, z, .89, .89, z + .04, "#263e4b"]),
+    ];
+    const glassWindow = dividers => [
+        [0, .22, 0, 1, .78, 1, "rgba(125, 195, 216, .46)"],
+        ...[0, ...dividers, .97].map(x => [x, 0, 0, x + .03, 1, 1, "#456977"]),
+        [0, 0, 0, 1, 1, .04, "#456977"], [0, 0, .96, 1, 1, 1, "#456977"],
+    ];
+    const corner = (type, right) => {
+        const ratio = catalog.objects[type].return_width_ratio;
+        const [left, end] = right ? [1 - ratio, 1] : [0, ratio];
+        return [
+            [.08, .12, 0, .15, .22, .92], [.86, .12, 0, .93, .22, .92],
+            [left + .05, .85, 0, left + .13, .95, .92], [0, 0, .92, 1, ratio, 1],
+            [left, ratio, .92, end, 1, 1],
+        ];
+    };
     const furniture = {
-        desk: table, table,
+        table,
+        desk: [[.06, .06, 0, .14, .9, .92], [.13, .04, .36, .69, .12, .92],
+               ...drawerUnit, [0, 0, .92, 1, 1, 1]],
+        corner_desk: corner("corner_desk", false),
+        corner_desk_right: corner("corner_desk_right", true),
         chair: [...legs(.5), [0, 0, .5, 1, 1, .59], [0, 0, .59, 1, .16, 1]],
         bed: [[0, 0, 0, 1, 1, .45], [.03, .04, .45, .97, 1, .82], [0, 0, .45, 1, .07, 1]],
         sofa: [[.1, 0, .17, .9, 1, .56], [.1, 0, .56, .9, .24, 1],
                [0, 0, 0, .13, 1, .72], [.87, 0, 0, 1, 1, .72]],
+        armchair: [[.08, .08, 0, .92, .92, .38], [.15, .15, .38, .85, 1, .51, "#c998a1"],
+                   [.12, 0, .44, .88, .27, 1], [0, .19, .15, .18, .96, .7], [.82, .19, .15, 1, .96, .7]],
         computer: [[0, .12, .16, 1, .38, 1], [.4, .18, .03, .6, .32, .18], [.18, 0, 0, .82, 1, .05]],
         shelf: [[0, 0, 0, .08, 1, 1], [.92, 0, 0, 1, 1, 1],
                 ...[0, .32, .65, .95].map(z => [0, 0, z, 1, 1, z + .05])],
+        window: glassWindow([.485]),
+        picture_window: glassWindow([.31, .64]),
+        balanced_flue_heater: [[0, 0, 0, 1, 1, .91], [.05, .08, .91, .95, .92, 1, "#f0dbc8"],
+                               ...[.26, .40, .54, .68].map(z => [.13, .985, z, .87, 1, z + .035, "#675448"])],
     };
 
     function bounds(points) {
@@ -71,7 +110,7 @@
     }
 
     function fitFloor() {
-        const vertices = model.rooms.flatMap(room => room.outline).concat(model.objects.flatMap(item => boxCorners(item)));
+        const vertices = model.rooms.flatMap(room => room.outline).concat(model.objects.flatMap(footprint));
         const [x1, y1, x2, y2] = bounds([[0, 0], [600, 420], ...vertices]);
         const pad = 60 + state.margin;
         floorBounds = [x1 - pad, y1 - pad, x2 + pad, y2 + pad];
@@ -135,10 +174,17 @@
             ctx.fillText(room.label, left + 7, top + 17, 180);
         }
         for (const item of model.objects) {
-            const vertices = boxCorners(item).slice(0, 4).map(point);
+            const vertices = footprint(item).map(point);
             polygon(ctx, vertices, fills[item.type], item.id === state.selected ? "#152f26" : "#645949",
                     item.id === state.selected ? 3 : 1);
-            const [x, y] = point(item.position);
+            if (item.type === "desk") {
+                path(ctx, projectFootprint(item, [[.69, .08], [.69, .92]]).map(point), false);
+                ctx.strokeStyle = "#e3eced";
+                ctx.setLineDash([3, 3]);
+                ctx.stroke();
+                ctx.setLineDash([]);
+            }
+            const [x, y] = point(footprint(item)[0]);
             ctx.fillStyle = "#24372e";
             ctx.fillText(item.label, x + 4, y - 8, 155);
         }
@@ -181,7 +227,7 @@
                 const points = boxCorners(item, part);
                 const faces = [[0, 1, 5, 4], [1, 2, 6, 5], [2, 3, 7, 6], [3, 0, 4, 7], [4, 5, 6, 7]];
                 for (const indexes of faces) {
-                    mesh.push({vertices: indexes.map(index => points[index]), fill: fills[item.type], item});
+                    mesh.push({vertices: indexes.map(index => points[index]), fill: part?.[6] || fills[item.type], item});
                 }
             }
         }
@@ -215,6 +261,35 @@
             if ((b > y) !== (d > y) && x < ((c - a) * (y - b)) / (d - b) + a) result = !result;
         });
         return result;
+    }
+
+    function wallPlacement(item, [x, y]) {
+        let nearest = null;
+        for (const room of model.rooms) {
+            room.outline.forEach(([a, b], index) => {
+                const [endX, endY] = room.outline[(index + 1) % room.outline.length];
+                const dx = endX - a, dy = endY - b;
+                const length = Math.hypot(dx, dy);
+                if (length < item.size[0]) return;
+                const inset = item.size[0] / (2 * length);
+                const t = Math.max(inset, Math.min(1 - inset, ((x - a) * dx + (y - b) * dy) / length ** 2));
+                const px = a + t * dx, py = b + t * dy;
+                const distance = Math.hypot(x - px, y - py);
+                if (distance > 45 || (nearest && distance >= nearest.distance)) return;
+                let angle = Math.atan2(dy, dx);
+                const normal = [-dy / length, dx / length];
+                if (!inside(room.outline, [px + normal[0], py + normal[1]])) angle += Math.PI;
+                const offset = item.type === "balanced_flue_heater" ? item.size[1] / 2 : 0;
+                nearest = {distance, x: Math.round(px - Math.sin(angle) * offset),
+                           y: Math.round(py + Math.cos(angle) * offset),
+                           rotation: (Math.round(angle * 180 / Math.PI) + 360) % 360};
+            });
+        }
+        if (nearest) {
+            item.position[0] = nearest.x;
+            item.position[1] = nearest.y;
+            item.rotation = nearest.rotation;
+        }
     }
 
     function draw() {
@@ -282,7 +357,9 @@
         state.mode = mode;
         state.outline = [];
         byId("drawing-tools").hidden = mode !== "draw";
+        const wallObject = catalog.objects[byId("palette").value].mount === "wall";
         setStatus(mode === "draw" ? "Marcá las esquinas en el plano y cerrá el contorno."
+            : mode === "place" && wallObject ? "Tocá cerca de una pared para alinear el objeto."
             : mode === "place" ? "Tocá el lugar del objeto en el plano."
             : "Seleccioná un elemento para moverlo o cambiar sus medidas.");
         draw();
@@ -306,15 +383,17 @@
         }
         if (state.mode === "place") {
             const type = byId("palette").value;
-            const item = {id: makeId(), type, label: catalog.objects[type].label,
-                          position: [x, y, type === "window" ? 90 : 0], size: catalog.objects[type].size.slice(), rotation: 0};
+            const definition = catalog.objects[type];
+            const item = {id: makeId(), type, label: definition.label,
+                          position: [x, y, definition.base_height], size: definition.size.slice(), rotation: 0};
             if (model.objects.length >= 160) return setStatus("El plano admite hasta 160 objetos.");
+            if (definition.mount === "wall") wallPlacement(item, raw);
             model.objects.push(item);
             changeMode("select");
             select(item.id);
             return;
         }
-        const item = model.objects.slice().reverse().find(object => inside(boxCorners(object).slice(0, 4), raw))
+        const item = model.objects.slice().reverse().find(object => inside(footprint(object), raw))
             || model.rooms.find(room => inside(room.outline, raw));
         select(item?.id);
         startDrag(event, floorCanvas, item);
@@ -377,6 +456,7 @@
         changeMode("select");
     };
     byId("add-object").onclick = () => changeMode("place");
+    byId("palette").onchange = () => { if (state.mode === "place") changeMode("place"); };
     byId("rotate-left").onclick = () => { state.yaw -= Math.PI / 8; drawScene(); };
     byId("rotate-right").onclick = () => { state.yaw += Math.PI / 8; drawScene(); };
     byId("expand-plan").onclick = () => { state.margin += 200; fitFloor(); draw(); };

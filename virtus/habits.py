@@ -142,7 +142,7 @@ def propose_plan(day, expected_version):
     elif goal["feed"] == "health_exercise":
         action, object_types = "Hacer el primer movimiento del entrenamiento", {"fitness"}
     elif goal["feed"] == "screen":
-        action, object_types = "Preparar el bloque de uso de la aplicación", {"desk", "computer"}
+        action, object_types = "Preparar el bloque de uso de la aplicación", {"desk", "corner_desk", "corner_desk_right", "computer"}
     elif re.search(r"\b(lectura|leer|libros?)\b", text):
         action, object_types = "Abrir el libro y leer la primera línea", {"book", "shelf"}
     else:

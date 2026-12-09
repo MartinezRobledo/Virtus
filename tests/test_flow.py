@@ -143,6 +143,16 @@ class VirtusFlow(unittest.TestCase):
              "size": [80, 10, 200], "rotation": 90},
             {"id": "mesa", "type": "table", "label": "Mesa", "position": [270, 100, 0],
              "size": [100, 50, 75], "rotation": 0},
+            {"id": "rinconero", "type": "corner_desk", "label": "Escritorio en L",
+             "position": [1050, 100, 0], "size": [160, 140, 75], "rotation": 90},
+            {"id": "rinconero_derecho", "type": "corner_desk_right", "label": "Escritorio en L derecho",
+             "position": [1300, 100, 0], "size": [160, 140, 75], "rotation": 0},
+            {"id": "poltrona", "type": "armchair", "label": "Poltrona",
+             "position": [1500, 100, 0], "size": [85, 90, 90], "rotation": 0},
+            {"id": "estufa", "type": "balanced_flue_heater", "label": "Estufa de tiro balanceado",
+             "position": [1700, 100, 20], "size": [56, 17, 65], "rotation": 0},
+            {"id": "ventanal", "type": "picture_window", "label": "Ventanal",
+             "position": [1900, 100, 25], "size": [240, 12, 200], "rotation": 0},
         ]
         layout = {"format_version": 1, "unit": "cm", "rooms": rooms, "objects": objects}
 
@@ -171,6 +181,14 @@ class VirtusFlow(unittest.TestCase):
         self.assertEqual(context["unit"], "cm")
         self.assertEqual(context["rooms"][0]["floor_area_m2"], 12)
         self.assertEqual(context["objects"][0]["role"], "access")
+        variants = {item["id"]: item for item in context["objects"][2:]}
+        self.assertEqual(variants["rinconero"]["footprint"],
+                         [[1120, 20], [1120, 180], [1064, 180], [1064, 84], [980, 84], [980, 20]])
+        self.assertEqual(variants["rinconero_derecho"]["footprint"],
+                         [[1380, 170], [1316, 170], [1316, 86], [1220, 86], [1220, 30], [1380, 30]])
+        self.assertEqual(variants["poltrona"]["role"], "seating")
+        self.assertEqual((variants["estufa"]["mount"], variants["estufa"]["role"]), ("wall", "heating"))
+        self.assertEqual((variants["ventanal"]["mount"], variants["ventanal"]["role"]), ("wall", "daylight"))
         self.assertEqual(context["room_connections"], [{"door_id": "puerta", "room_ids": ["cocina", "sala"]}])
         self.assertEqual(context["nearby"], [{"objects": ["puerta", "mesa"], "center_distance_cm": 144}])
 
