@@ -62,6 +62,9 @@ class JourneyFlow(unittest.TestCase):
         async with self.agent() as agent:
             guidance = await self.call(agent, "get_agent_instructions")
             self.assertEqual(set(guidance["checkpoint_kinds"]), set(ids))
+            initial_character = await self.call(agent, "get_character")
+            self.assertEqual(initial_character["avatar"]["shape"], "caterpillar")
+            self.assertEqual(initial_character["stats"], [])
             base = {"opens": yesterday, "due": day, "prompt": "Hacé la actividad y registrá el resultado."}
             learned = {**base, "checkpoint_id": "concepts", "goal_id": ids["learning"], "kind": "learning",
                        "title": "Claves primarias", "criteria": ["Explica qué identifica una clave primaria."]}
@@ -126,10 +129,33 @@ class JourneyFlow(unittest.TestCase):
             await self.call(agent, "publish_character_profile", event_id="profile",
                             title="Aprendiz de datos", summary="Modelaste préstamos de una biblioteca.",
                             checkpoint_ids=["final-db"])
+            evidence = await self.call(agent, "get_character_evidence", day=day)
+            self.assertIn("checkpoint:physical", {item["id"] for item in evidence["evidence"]})
+            snapshot = {
+                "event_id": "character-v1", "title": "Aprendiz de datos",
+                "summary": "Modelaste préstamos de una biblioteca y sostuviste una caminata.",
+                "avatar": {"shape": "scholar", "palette": "violet", "reason": "El modelo de datos guía la forma."},
+                "stats": [
+                    {"key": "sql", "name": "SQL", "kind": "skill",
+                     "summary": "Evaluación de modelado relacional.", "evidence_ids": ["checkpoint:final-db"],
+                     "reading_id": "checkpoint:final-db"},
+                    {"key": "resistencia", "name": "Resistencia", "kind": "interest",
+                     "summary": "La caminata es un punto de partida para medir la resistencia.",
+                     "evidence_ids": ["checkpoint:physical"]},
+                ],
+            }
+            unsupported = {**snapshot, "stats": snapshot["stats"][:1]}
+            self.assertTrue((await agent.call_tool("publish_character_snapshot", unsupported)).isError)
+            self.assertEqual(await self.call(agent, "publish_character_snapshot", **snapshot),
+                             await self.call(agent, "publish_character_snapshot", **snapshot))
             character = await self.call(agent, "get_character")
             self.assertEqual(character["xp"], 125)
             self.assertEqual(character["level"], 2)
             self.assertEqual(character["profile"]["checkpoint_ids"], ["final-db"])
+            self.assertEqual(character["avatar"]["shape"], "scholar")
+            self.assertEqual([(item["name"], item["state"]) for item in character["stats"]],
+                             [("SQL", "observada"), ("Resistencia", "por medir")])
+            self.assertEqual(character["stats"][0]["reading"]["value"], 90)
             self.assertEqual(len((await self.call(agent, "get_checkpoint_attempts",
                                                   checkpoint_id="concepts"))["attempts"]), 2)
             self.assertEqual((await self.call(agent, "get_agent_work_queue"))["pending_reviews"], [])
@@ -140,5 +166,10 @@ class JourneyFlow(unittest.TestCase):
         self.assertIn("Alcanzado según tu informe", read("/trayecto"))
         self.assertIn("Capítulo 2", read("/bandeja"))
         self.assertIn("Aprendiz de datos", read("/personaje"))
+        self.assertIn("Alas de constelación", read("/personaje"))
+        self.assertIn("Tu momento actual", read("/personaje"))
+        with urlopen(url + "/personaje/sprite.png?form=scholar&palette=violet", timeout=5) as image:
+            self.assertEqual(image.headers.get_content_type(), "image/png")
+            self.assertEqual(image.read(8), b"\x89PNG\r\n\x1a\n")
         post("/trayecto", "corrected-report", checkpoint_id="money", report="progress")
         self.assertIn("100 XP en total", read("/personaje"))

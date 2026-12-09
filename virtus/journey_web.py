@@ -1,14 +1,13 @@
 """Vistas locales de checkpoints, bandeja y personaje."""
 from html import escape
-from urllib.parse import quote
 from uuid import uuid4
 
 from . import checkpoints, companion, store
 
 
 def shell(title, current, body):
-    sections = [("/", "Panel"), ("/trayecto", "Checkpoints"), ("/bandeja", "Bandeja"),
-                ("/personaje", "Personaje"), ("/acerca-de", "Acerca de")]
+    sections = [("/personaje", "Personaje"), ("/", "Panel"), ("/trayecto", "Checkpoints"),
+                ("/bandeja", "Bandeja"), ("/acerca-de", "Acerca de")]
     links = []
     for path, label in sections:
         active = ' aria-current="page"' if current == path else ""
@@ -130,33 +129,3 @@ def inbox(token, saved=False, error="", draft=None):
     return shell("Bandeja", "/bandeja", f"""
       <div class="journey-intro"><h1>Bandeja</h1><p>Respondé cuando te quede cómodo. El agente retoma el hilo al conectarse.</p></div>
       {notice(saved,error)}<div class="journey-stack">{content}</div>""")
-
-
-def character():
-    data = companion.character()
-    profile = data["profile"]
-    title = escape(profile["title"]) if profile else "Tu personaje"
-    description = (escape(profile["summary"]) if profile else
-                   "Tu personaje se construye a medida que completás hitos de tus objetivos reales.")
-    stat_cards = []
-    for stat in data["stats"]:
-        progress = stat["xp"] % data["xp_per_level"]
-        count = stat["verified"]
-        validated = "1 hito validado" if count == 1 else f"{count} hitos validados"
-        stat_cards.append(f"""<article class="card character-stat">
-          <div class="card-header"><h3>{stat["name"]}</h3><span class="version">Nivel {stat["level"]}</span></div>
-          <progress value="{progress}" max="{data["xp_per_level"]}" aria-label="Experiencia de {stat["name"]}"></progress>
-          <p>{stat["xp"]} XP · {validated}</p></article>""")
-    evidence = "".join(
-        f'''<li><a href="/trayecto?goal={quote(point["goal_id"], safe="")}">{escape(point["title"])}</a>
-            <span>{checkpoints.KINDS[point["kind"]]} · {point["validated_day"]}</span></li>'''
-        for point in data["verified"]
-    ) or "<li>Los primeros hitos validados van a aparecer acá.</li>"
-    return shell("Personaje", "/personaje", f"""
-      <section class="character-hero"><p class="character-rank">Nivel {data["level"]}</p><h1>{title}</h1><p>{description}</p>
-        <progress value="{data["xp_in_level"]}" max="{data["xp_per_level"]}" aria-label="Experiencia hacia el próximo nivel"></progress>
-        <p>{data["xp"]} XP en total · {data["xp_in_level"]}/{data["xp_per_level"]} para el próximo nivel</p></section>
-      <section class="character-stats" aria-label="Estadísticas del personaje">{"".join(stat_cards)}</section>
-      <section class="card checkpoint character-evidence"><h2>De dónde viene tu experiencia</h2>
-        <p>Cada checkpoint validado suma {data["xp_per_checkpoint"]} XP a su estadística. Los reintentos mantienen el mismo hito.</p>
-        <ul>{evidence}</ul><a class="button" href="/trayecto">Ver checkpoints</a></section>""")

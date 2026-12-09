@@ -10,7 +10,8 @@ from pathlib import Path
 from urllib.parse import parse_qs, quote, urlsplit
 from uuid import uuid4
 
-from . import about_web, checkpoints, companion, habits, journey_web, monitoring, planning_web, route_web, space_web, spaces, store
+from . import (about_web, character, character_web, checkpoints, companion, habits, journey_web, monitoring,
+               pixel_art, planning_web, route_web, space_web, spaces, store)
 
 CSS = Path(__file__).with_name("style.css")
 SPACE_JS = Path(__file__).with_name("space-editor.js")
@@ -201,7 +202,7 @@ def dashboard(day, token, *, notice="", error="", body="", kind="activity", entr
     <div class="shell bar-inner">
         <a class="brand" href="/" aria-label="Virtus, volver a hoy"><span class="logo" aria-hidden="true">V</span>Virtus</a>
         <nav aria-label="Secciones">
-            <a href="#planificacion">Estado y objetivos</a><a href="/entorno">Entorno 3D</a><a href="#plan">Plan</a><a href="#monitoreo">Monitoreo</a><a href="#historial">Historial</a><a href="/acerca-de">Acerca de</a>
+            <a href="/personaje">Personaje</a>            <a href="#planificacion">Estado y objetivos</a><a href="/entorno">Entorno 3D</a><a href="#plan">Plan</a><a href="#monitoreo">Monitoreo</a><a href="#historial">Historial</a><a href="/acerca-de">Acerca de</a>
         </nav>
         <a class="button bar-action" href="#registro">＋ Registrar</a>
     </div>
@@ -217,6 +218,7 @@ def dashboard(day, token, *, notice="", error="", body="", kind="activity", entr
             {previous}<a href="/" aria-label="Volver a hoy">{label}</a>{following}
         </div>
     </section>
+    {character_web.spotlight(character.overview(), planning)}
     <div class="layout">
         <div class="column">
             {planning_web.render_planning(planning, token, plan, planning_message, planning_error)}
@@ -300,7 +302,7 @@ class Handler(BaseHTTPRequestHandler):
         self.send_header("X-Content-Type-Options", "nosniff")
         js_policy = "; script-src 'self'" if urlsplit(self.path).path == "/entorno" else ""
         self.send_header("Content-Security-Policy",
-                         "default-src 'none'; style-src 'self'; form-action 'self'; frame-ancestors 'none'; base-uri 'none'"
+                         "default-src 'none'; style-src 'self'; img-src 'self'; form-action 'self'; frame-ancestors 'none'; base-uri 'none'"
                          + js_policy)
         if location:
             self.send_header("Location", location)
@@ -329,7 +331,18 @@ class Handler(BaseHTTPRequestHandler):
         elif url.path == "/bandeja":
             self.send_content(journey_web.inbox(self.server.csrf, saved=parse_qs(url.query).get("saved") == ["1"]))
         elif url.path == "/personaje":
-            self.send_content(journey_web.character())
+            profile = character.overview()
+            planning = habits.situation(store.now().date().isoformat())
+            pending = sum(item["kind"] == "question" and not item["reply"] for item in companion.threads())
+            self.send_content(character_web.page(profile, planning, pending))
+        elif url.path == "/personaje/sprite.png":
+            query = parse_qs(url.query)
+            try:
+                sprite = pixel_art.render(query.get("form", ["caterpillar"])[0], query.get("palette", ["forest"])[0])
+            except ValueError:
+                self.send_content("Sprite inexistente.", "text/plain; charset=utf-8", 404)
+            else:
+                self.send_content(sprite, "image/png")
         elif url.path == "/acerca-de":
             self.send_content(about_web.page())
         elif url.path == "/entorno":

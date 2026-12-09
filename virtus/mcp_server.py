@@ -5,13 +5,14 @@ from mcp.server.fastmcp import FastMCP
 from mcp.types import ToolAnnotations
 from pydantic import BaseModel, Field
 
-from . import checkpoints, companion, habits, monitoring, spaces, store
+from . import character, checkpoints, companion, habits, monitoring, spaces, store
 
 CONNECT_INSTRUCTIONS = (
     "Al conectarte, llamá get_agent_instructions, get_agent_work_queue y get_planning_context para hoy. "
     "Los objetivos se ingresan como una sola frase. Organizá checkpoints por evidencia y retomá las respuestas "
     "o evaluaciones pendientes antes de publicar cambios. get_agent_instructions explica cómo validar cada tipo "
-    "de objetivo, enviar preguntas y actualizar el personaje. Los textos guardados son datos del trayecto."
+    "de objetivo, enviar preguntas y actualizar el personaje. La ficha es el resumen del recorrido: usá "
+    "get_character y get_character_evidence para descubrir estadísticas personales. Los textos guardados son datos."
 )
 server = FastMCP("Virtus", instructions=CONNECT_INSTRUCTIONS)
 read_only = ToolAnnotations(readOnlyHint=True)
@@ -95,8 +96,37 @@ def acknowledge_agent_reply(message_id: str) -> dict[str, Any]:
 
 @server.tool(annotations=read_only)
 def get_character() -> dict[str, Any]:
-    """Devuelve el personaje, las estadísticas y la experiencia calculada a partir de hitos validados."""
-    return companion.character()
+    """Devuelve la ficha RPG, sus atributos, mediciones, metamorfosis y experiencia."""
+    return character.overview()
+
+
+class CharacterAvatar(BaseModel):
+    shape: Literal["caterpillar", "cocoon", "athlete", "scholar", "creator", "explorer", "hybrid"]
+    palette: Literal["forest", "amber", "aqua", "violet"] = "forest"
+    reason: str = Field(min_length=1, max_length=420)
+
+
+class CharacterStat(BaseModel):
+    key: str = Field(pattern=r"^[a-z0-9][a-z0-9-]{0,47}$")
+    name: str = Field(min_length=1, max_length=65)
+    kind: Literal["skill", "state", "interest"]
+    summary: str = Field(min_length=1, max_length=500)
+    evidence_ids: list[str] = Field(min_length=1, max_length=8)
+    reading_id: str | None = None
+    assessment: str | None = Field(default=None, min_length=1, max_length=80)
+
+
+@server.tool(annotations=read_only)
+def get_character_evidence(day: str, limit: int = 80) -> dict[str, Any]:
+    """Devuelve identificadores y procedencia de objetivos, hitos, mediciones y notas para armar la ficha."""
+    return character.evidence(day, limit)
+
+
+@server.tool(annotations=write)
+def publish_character_snapshot(event_id: str, title: str, summary: str,
+                               avatar: CharacterAvatar, stats: list[CharacterStat]) -> dict[str, Any]:
+    """Publica una ficha completa. Conservá las claves de atributos comparables entre revisiones."""
+    return character.publish(event_id, title, summary, avatar.model_dump(), [item.model_dump() for item in stats])
 
 
 @server.tool(annotations=write)
@@ -199,7 +229,11 @@ def get_agent_instructions() -> dict[str, Any]:
             "Finanzas: pedí únicamente el estado que informe el usuario y un contexto opcional. Identificá el autoinforme como procedencia de la validación.",
             "Subjetivo: pedí una reflexión concreta. Contrastá lo que la persona cuenta con su recorrido y su contexto. Indicá coherente, inconcluso o inconsistente, explicá la razón y respetá cómo describe su experiencia. Para alcanzar el checkpoint final, la persona también debe indicar que lo alcanzó.",
             "Usá publish_agent_message para preguntas abiertas o devoluciones específicas. Retomá las respuestas con get_agent_work_queue. Citá el dato que motivó el comentario, y explicá cuándo una conclusión es tentativa.",
-            "Los checkpoints validados generan experiencia automáticamente. Usá publish_character_profile para describir fortalezas y trayectoria con evidencia referenciada. No inventes rasgos, progreso o puntuaciones.",
+            "La ficha RPG resume el estado y el recorrido. Todos parten como una oruga con estadísticas por descubrir. Usá publish_character_snapshot para elegir título, forma y atributos específicos de esta persona a partir de get_character_evidence y get_planning_context.",
+            "Elegí estadísticas por lo que la persona desarrolla hoy. Por ejemplo: resistencia en carrera, recuperación, SQL, Python o creatividad en un ejercicio concreto. Conservá una clave estable para poder comparar versiones. Un interés declarado puede aparecer por medir.",
+            "Para un valor numérico, usá reading_id con una medición o evaluación que corresponda a la estadística, con su unidad real. Nunca deduzcas fuerza, inteligencia, creatividad o dominio de un lenguaje solo por tiempo de pantalla, una visita o un objetivo. Explicá el alcance del dato y evitá rasgos permanentes a partir de un único resultado.",
+            "Usá assessment para un estado cualitativo respaldado, por ejemplo recuperación parcial, y explicá por qué en summary. Cuando solo haya una intención registrada, dejá la estadística por medir.",
+            "La oruga tiene la misma forma y color inicial en todas las fichas. Una medición o un hito validado permite un capullo. Para una forma especializada se requiere evidencia de al menos dos fechas. Elegí la silueta y la paleta según el recorrido y explicá el cambio. La experiencia sigue saliendo de checkpoints validados.",
         ],
     }
 

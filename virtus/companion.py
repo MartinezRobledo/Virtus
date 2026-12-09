@@ -1,12 +1,8 @@
 """Bandeja persistente y personaje derivado de hitos validados."""
-from collections import Counter
 from contextlib import closing
 import json
 
-from . import checkpoints, store
-
-XP_PER_CHECKPOINT = 25
-XP_PER_LEVEL = 100
+from . import character, checkpoints, store
 
 
 def message(event_id, body, *, kind, author, goal_id=None, reply_to=None):
@@ -97,28 +93,6 @@ def work_queue(limit=40):
         """, (limit,)).fetchall()
     attempts = [{**dict(row), "spec": json.loads(row["spec"])} for row in drafts]
     return {"unread_replies": [dict(row) for row in replies], "pending_reviews": attempts}
-
-
-def character():
-    points = checkpoints.list_checkpoints(store.now().date().isoformat())
-    verified = [point for point in points if point["status"] == "verified"]
-    counts = Counter(point["kind"] for point in verified)
-    stats = []
-    for key, title in checkpoints.KINDS.items():
-        xp = counts[key] * XP_PER_CHECKPOINT
-        stats.append({"key": key, "name": title, "xp": xp, "level": 1 + xp // XP_PER_LEVEL,
-                      "verified": counts[key]})
-    total = sum(item["xp"] for item in stats)
-    with closing(store.connect()) as con:
-        row = con.execute("SELECT * FROM character_profiles ORDER BY created_at DESC, rowid DESC LIMIT 1").fetchone()
-    profile = decode_profile(row) if row else None
-    eligible = {point["id"] for point in verified}
-    if profile and not set(profile["checkpoint_ids"]).issubset(eligible):
-        profile = None
-    verified.sort(key=lambda point: (point["validated_day"], point["due"]), reverse=True)
-    return {"xp": total, "level": 1 + total // XP_PER_LEVEL, "xp_in_level": total % XP_PER_LEVEL,
-            "xp_per_level": XP_PER_LEVEL, "xp_per_checkpoint": XP_PER_CHECKPOINT,
-            "stats": stats, "profile": profile, "verified": verified[:10]}
 
 
 def decode_profile(row):

@@ -138,6 +138,9 @@ def initialize():
                 id TEXT PRIMARY KEY, title TEXT NOT NULL, summary TEXT NOT NULL,
                 checkpoint_ids TEXT NOT NULL, created_at TEXT NOT NULL
             );
+            CREATE TABLE IF NOT EXISTS character_snapshots (
+                id TEXT PRIMARY KEY, payload TEXT NOT NULL, created_at TEXT NOT NULL
+            );
             CREATE TABLE IF NOT EXISTS spatial_layouts (
                 version INTEGER PRIMARY KEY, payload TEXT NOT NULL, saved_at TEXT NOT NULL
             );

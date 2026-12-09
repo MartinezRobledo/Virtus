@@ -187,3 +187,7 @@ El agente recibe instrucciones al inicializar MCP. Usá `get_agent_instructions`
 El agente publica los hitos con `publish_checkpoint`. Los de aprendizaje incluyen un ejercicio y criterios de corrección. Los físicos usan mediciones y se actualizan automáticamente. Los financieros registran el informe del usuario. Para los subjetivos, `review_checkpoint` registra una decisión de coherencia y la devolución. Un checkpoint final requiere validar el trayecto previo. Cada hito validado suma 25 XP a la estadística correspondiente y se sube de nivel cada 100 XP. El agente puede actualizar el título y la descripción del personaje con `publish_character_profile` y referencias a los hitos validados.
 
 En el despliegue Compose, el cliente puede lanzar MCP con `docker compose exec -T web python -m virtus.mcp_server` desde el directorio del despliegue. Ese proceso usa el mismo volumen SQLite que el panel.
+
+### Ficha RPG
+
+El personaje empieza como una oruga con estadísticas por descubrir. El agente consulta `get_character_evidence` y publica atributos personales con `publish_character_snapshot`. Cada atributo tiene una clave estable, un tipo (habilidad, estado actual o interés) y referencias a los datos en los que se apoya. Para mostrar un número, la ficha toma el valor real de la medición o evaluación referenciada. Las formas especializadas requieren evidencia de al menos dos fechas distintas. Se conservan las versiones para mostrar la evolución de la forma y comparar las lecturas publicadas con la misma clave.
