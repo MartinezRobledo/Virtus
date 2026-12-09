@@ -3,6 +3,8 @@ package local.virtus.collector
 import android.content.Context
 import androidx.work.CoroutineWorker
 import androidx.work.ExistingPeriodicWorkPolicy
+import androidx.work.ExistingWorkPolicy
+import androidx.work.OneTimeWorkRequestBuilder
 import androidx.work.PeriodicWorkRequestBuilder
 import androidx.work.WorkManager
 import androidx.work.WorkerParameters
@@ -15,6 +17,7 @@ import java.time.Instant
 import java.util.concurrent.TimeUnit
 
 private const val PERIODIC = "virtus-monitoring"
+private const val VOICE_SYNC = "virtus-voice-sync"
 private val lock = Mutex()
 
 internal fun schedule(context: Context, enabled: Boolean) {
@@ -25,7 +28,14 @@ internal fun schedule(context: Context, enabled: Boolean) {
         manager.enqueueUniquePeriodicWork(PERIODIC, ExistingPeriodicWorkPolicy.KEEP, work)
     } else {
         manager.cancelUniqueWork(PERIODIC)
+        manager.cancelUniqueWork(VOICE_SYNC)
     }
+}
+
+internal fun synchronizeSoon(context: Context) {
+    WorkManager.getInstance(context).enqueueUniqueWork(
+        VOICE_SYNC, ExistingWorkPolicy.REPLACE, OneTimeWorkRequestBuilder<SyncWorker>().build(),
+    )
 }
 
 internal suspend fun synchronize(context: Context, foreground: Boolean): Boolean =

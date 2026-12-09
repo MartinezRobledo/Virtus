@@ -1,6 +1,8 @@
 package local.virtus.collector
 
+import android.Manifest
 import android.content.Intent
+import android.content.pm.PackageManager
 import android.graphics.Color
 import android.net.Uri
 import android.os.Bundle
@@ -26,15 +28,21 @@ import java.time.ZoneId
 class MainActivity : ComponentActivity() {
     private lateinit var status: TextView
     private var certificate = ""
+    private lateinit var routeImport: RouteImport
     private val healthPermissions = registerForActivityResult(
         PermissionController.createRequestPermissionResultContract(),
     ) { updateStatus() }
+    private val gpsPermissions = registerForActivityResult(ActivityResultContracts.RequestMultiplePermissions()) { result ->
+        if (result[Manifest.permission.ACCESS_FINE_LOCATION] == true) sendRouteAction(RECORD_ROUTE)
+        else status.text = "El GPS del recorrido necesita ubicación precisa."
+    }
     private val openCertificate = registerForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
         if (uri != null) readCertificate(uri)
     }
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        routeImport = RouteImport(this, savedInstanceState) { message -> status.text = message }
         val saved = Settings.read(this)
         certificate = saved?.certificate.orEmpty()
         val page = panel()
@@ -46,11 +54,20 @@ class MainActivity : ComponentActivity() {
         val zone = page.field("Zona horaria de Virtus", saved?.zone?.id ?: ZoneId.systemDefault().id)
         val origin = page.field("Origen de Health Connect (opcional)", saved?.origin.orEmpty())
         val usage = CheckBox(this).apply { text = "Uso de aplicaciones"; isChecked = saved?.usage ?: true }
-        val health = CheckBox(this).apply { text = "Pasos, sueño, entrenamientos y pulso"; isChecked = saved?.health ?: true }
+        val health = CheckBox(this).apply { text = "Pasos, sueño, entrenamientos, pulso y HRV"; isChecked = saved?.health ?: true }
         page.addView(usage)
         page.addView(health)
         page.button("Abrir acceso de uso de Android") { startActivity(Intent(ACTION_USAGE_ACCESS_SETTINGS)) }
         page.button("Dar permisos de Health Connect") { requestHealth() }
+        page.button("Compartir un recorrido de Health Connect") { routeImport.choose() }
+        page.button("Iniciar recorrido con GPS del Motorola") {
+            if (checkSelfPermission(Manifest.permission.ACCESS_FINE_LOCATION) == PackageManager.PERMISSION_GRANTED) {
+                sendRouteAction(RECORD_ROUTE)
+            } else {
+                gpsPermissions.launch(arrayOf(Manifest.permission.ACCESS_COARSE_LOCATION, Manifest.permission.ACCESS_FINE_LOCATION))
+            }
+        }
+        page.button("Terminar y compartir recorrido GPS") { sendRouteAction(FINISH_ROUTE) }
         page.button("Importar certificado de la red local") { openCertificate.launch(arrayOf("*/*")) }
         page.button("Usar certificados del sistema") { certificate = ""; status.text = "Guardá la conexión para aplicar el cambio." }
         page.button("Guardar y sincronizar") {
@@ -76,18 +93,34 @@ class MainActivity : ComponentActivity() {
         page.button("Pausar recolección y envío") {
             prefs(this).edit().putBoolean("enabled", false).apply()
             schedule(this, false)
+            stopService(Intent(this, PhoneRouteService::class.java))
             updateStatus()
         }
         status = text("", 15)
         page.addView(status)
+        page.button("Dictar una nota") { startActivity(Intent(this, VoiceActivity::class.java)) }
         page.button("Privacidad") { startActivity(Intent(this, PrivacyActivity::class.java)) }
         setContentView(ScrollView(this).apply { addView(page) })
         updateStatus()
     }
 
+    override fun onSaveInstanceState(outState: Bundle) {
+        if (::routeImport.isInitialized) routeImport.saveState(outState)
+        super.onSaveInstanceState(outState)
+    }
+
     override fun onResume() {
         super.onResume()
         if (::status.isInitialized) updateStatus()
+    }
+
+    private fun sendRouteAction(action: String) {
+        if (Settings.read(this)?.enabled != true) {
+            status.text = "Guardá primero una conexión activa a Virtus."
+            return
+        }
+        runCatching { startForegroundService(Intent(this, PhoneRouteService::class.java).setAction(action)) }
+            .onFailure { status.text = "Android no pudo iniciar el servicio de recorrido." }
     }
 
     private fun requestHealth() {
@@ -156,11 +189,16 @@ class PrivacyActivity : ComponentActivity() {
                 "desde Virtus y retirar los permisos desde Ajustes de Android. Los datos ya recibidos quedan en tu servidor.",
             18,
         ))
+        page.addView(text(
+            "El GPS del teléfono se usa durante los recorridos que iniciás. También podés elegir un recorrido de " +
+                "Health Connect para compartirlo. Virtus guarda sus coordenadas en tu servidor al terminar el envío.",
+            18,
+        ))
         setContentView(ScrollView(this).apply { addView(page) })
     }
 }
 
-private fun ComponentActivity.panel() = LinearLayout(this).apply {
+internal fun ComponentActivity.panel() = LinearLayout(this).apply {
     orientation = LinearLayout.VERTICAL
     val padding = (20 * resources.displayMetrics.density).toInt()
     val safeTop = resources.getIdentifier("status_bar_height", "dimen", "android")
@@ -170,7 +208,7 @@ private fun ComponentActivity.panel() = LinearLayout(this).apply {
     setFitsSystemWindows(true)
 }
 
-private fun ComponentActivity.text(value: String, size: Int) = TextView(this).apply {
+internal fun ComponentActivity.text(value: String, size: Int) = TextView(this).apply {
     text = value
     textSize = size.toFloat()
     setTextColor(Color.rgb(36, 68, 53))

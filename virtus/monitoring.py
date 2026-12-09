@@ -5,6 +5,7 @@ import secrets
 from contextlib import closing
 from datetime import date, datetime, time, timedelta
 from urllib.parse import urlsplit
+from uuid import UUID
 
 from . import store
 
@@ -16,6 +17,8 @@ FEEDS = {
     "health_steps": ("Health Connect · Pasos", "steps"),
     "health_sleep": ("Health Connect · Sueño", "interval"),
     "health_exercise": ("Health Connect · Entrenamientos", "interval"),
+    "health_resting_heart": ("Health Connect · Pulso en reposo", "bpm"),
+    "health_hrv": ("Health Connect · Variabilidad cardíaca", "ms"),
     "health_heart": ("Health Connect · Frecuencia cardíaca", "bpm"),
 }
 PHONE_FEEDS = frozenset(key for key in FEEDS if key.startswith(("android_", "health_")))
@@ -110,7 +113,7 @@ def validate_batch(payload, feeds):
                 subject = hostname(subject)
             elif feed == "desktop_idle" and subject not in {"afk", "not-afk"}:
                 raise ValueError("Estado de inactividad inválido.")
-        elif (type(amount) not in {int, float} or not 0 <= amount <= (100_000_000 if units == "steps" else 400)
+        elif (type(amount) not in {int, float} or not 0 <= amount <= {"steps": 100_000_000, "bpm": 400, "ms": 200}[units]
               or not math.isfinite(amount) or (units == "steps" and amount != int(amount))):
             raise ValueError("Medición inválida.")
         normalized.append((feed, event_key, start, end, subject, amount, observed))
@@ -149,14 +152,35 @@ def write(con, device, samples, reports):
 
 
 def ingest(token, payload):
+    from . import routes
+
     with closing(store.connect()) as con, con:
         con.execute("BEGIN IMMEDIATE")
         row = con.execute("SELECT id FROM monitor_devices WHERE token_hash = ?", (digest(token),)).fetchone()
         if row is None:
             raise PermissionError("Token inválido.")
         samples, reports = validate_batch(payload, PHONE_FEEDS)
+        route_records = routes.validate(payload.get("routes", []))
+        notes = payload.get("notes", [])
+        if not isinstance(notes, list) or len(notes) > 25:
+            raise ValueError("El lote admite hasta 25 notas de voz.")
+        seen = set()
+        for note in notes:
+            if not isinstance(note, dict) or any(not isinstance(note.get(key), str) for key in ("id", "day", "body")):
+                raise ValueError("Nota de voz inválida.")
+            note_id = note["id"]
+            if str(UUID(note_id)) != note_id or note_id in seen:
+                raise ValueError("Identificador de nota inválido o repetido.")
+            seen.add(note_id)
+            store.write_entry(con, f'voice:{row["id"]}:{note_id}', "context", note["body"], note["day"], "voice")
         write(con, row["id"], samples, reports)
-    return {"samples": len(samples), "reports": len(reports)}
+        routes.write(con, row["id"], route_records)
+    result = {"samples": len(samples), "reports": len(reports)}
+    if "routes" in payload:
+        result["routes"] = len(route_records)
+    if "notes" in payload:
+        result["notes"] = len(notes)
+    return result
 
 
 def cursor(bucket):
@@ -205,10 +229,45 @@ def read_samples(start, end, feed=None, limit=100, offset=0):
 def source_status():
     with closing(store.connect()) as con:
         rows = con.execute("""
-            SELECT device, name, feed, state, observed_ms, received_ms, last_data_ms
-            FROM monitor_reports JOIN monitor_devices ON id = device ORDER BY feed, device
+            WITH latest AS (
+                SELECT device, feed, MAX(end_ms) AS last_data_ms
+                FROM monitor_samples GROUP BY device, feed
+            ), sources AS (
+                SELECT device, feed FROM monitor_reports
+                UNION SELECT device, feed FROM latest
+            )
+            SELECT s.device, d.name, s.feed, r.state, r.observed_ms, r.received_ms, latest.last_data_ms
+            FROM sources s JOIN monitor_devices d ON d.id = s.device
+            LEFT JOIN monitor_reports r USING (device, feed)
+            LEFT JOIN latest USING (device, feed)
+            ORDER BY s.feed, s.device
         """).fetchall()
         return [dict(row) for row in rows]
+
+
+def daily_coverage(through, days=31):
+    """Record days with evidence. Historical report gaps cannot be reconstructed."""
+    today = store.now().date()
+    last = min(date.fromisoformat(store.day_key(through)), today)
+    first = max(date(1900, 1, 1), last - timedelta(days=days - 1))
+    low, high = day_range(first.isoformat(), last.isoformat())
+    high = min(high, millis())
+    dates = [first + timedelta(days=offset) for offset in range((last - first).days + 1)]
+    bounds = [(day, *day_range(day.isoformat(), day.isoformat())) for day in dates]
+    observed = {day: set() for day in dates}
+    with closing(store.connect()) as con:
+        for row in con.execute("""
+            SELECT feed, start_ms, end_ms FROM monitor_samples
+            WHERE start_ms < ? AND end_ms > ?
+        """, (high, low)):
+            for day, start, end in bounds:
+                if FEEDS[row["feed"]][1] == "interval":
+                    belongs = row["start_ms"] < end and row["end_ms"] > start
+                else:
+                    belongs = start <= row["start_ms"] < end
+                if belongs:
+                    observed[day].add(row["feed"])
+    return [{"day": day.isoformat(), "feeds": sorted(observed[day])} for day in dates]
 
 
 def day_summary(day):

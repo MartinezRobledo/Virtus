@@ -14,7 +14,7 @@ from urllib.error import HTTPError
 from urllib.parse import parse_qs, urlsplit
 from urllib.request import Request, urlopen
 
-from virtus import browser, desktop, gateway, monitoring, store, web
+from virtus import browser, desktop, gateway, monitoring, routes, store, web
 
 
 @contextmanager
@@ -156,10 +156,14 @@ class MonitoringFlow(unittest.TestCase):
         server_context.load_cert_chain(cert, key)
         client_context = ssl.create_default_context(cafile=str(cert))
         with listening(gateway.Gateway, gateway.Handler, server_context) as url:
-            def send(samples, reports=(), credential=None):
-                request = Request(url + gateway.PATH, data=json.dumps({
-                    "samples": samples, "reports": list(reports),
-                }).encode(), headers={"Authorization": "Bearer " + (credential or token),
+            def send(samples, reports=(), credential=None, notes=None, tracks=None):
+                body = {"samples": samples, "reports": list(reports)}
+                if notes is not None:
+                    body["notes"] = notes
+                if tracks is not None:
+                    body["routes"] = tracks
+                request = Request(url + gateway.PATH, data=json.dumps(body).encode(),
+                                  headers={"Authorization": "Bearer " + (credential or token),
                                       "Content-Type": "application/json"})
                 with urlopen(request, context=client_context, timeout=5) as response:
                     return json.load(response)
@@ -183,6 +187,28 @@ class MonitoringFlow(unittest.TestCase):
             self.assertEqual([(row["amount"], row["device"]) for row in samples], [(60, device)])
             send([], [{**state, "state": "empty", "observed_ms": self.now + 2}])
             self.assertEqual(monitoring.source_status()[0]["last_data_ms"], self.now)
+            note = {"id": "185d297e-33c8-4767-89dc-7f9478375830", "day": self.day, "body": "Por voz"}
+            for _ in range(2):
+                self.assertEqual(send([], notes=[note]), {"samples": 0, "reports": 0, "notes": 1})
+            notes = store.entries(self.day, self.day, pending=True)
+            self.assertEqual([(entry["source"], entry["body"]) for entry in notes], [("voice", "Por voz")])
+            with self.assertRaises(HTTPError) as error:
+                send([{**sample, "key": "rollback"}], notes=[{**note, "body": "Texto en conflicto"}])
+            self.assertEqual(error.exception.code, 400)
+            self.assertEqual(len(monitoring.read_samples(self.day, self.day)), 1)
+            route = {"key": "viaje", "title": "Caminata",
+                     "start_ms": self.start, "end_ms": self.now, "observed_ms": self.now,
+                     "points": [[-34.54, -58.48], [-34.55, -58.48]]}
+            hrv = {**sample, "key": "hrv", "feed": "health_hrv", "amount": 35.5,
+                   "start_ms": self.now - 1, "end_ms": self.now}
+            with self.assertRaises(HTTPError) as error:
+                send([hrv], tracks=[{**route, "points": [[-34, -58], [-100, -58]]}])
+            self.assertEqual(error.exception.code, 400)
+            self.assertEqual(monitoring.read_samples(self.day, self.day, "health_hrv"), [])
+            for _ in range(2):
+                self.assertEqual(send([hrv], tracks=[route]), {"samples": 1, "reports": 0, "routes": 1})
+            self.assertEqual(len(routes.for_day(self.day)), 1)
+            self.assertEqual(routes.for_day(self.day)[0]["distance_km"], 1.11)
             self.assertTrue(monitoring.revoke(device))
             with self.assertRaises(HTTPError) as error:
                 send([sample])
@@ -193,6 +219,9 @@ class MonitoringFlow(unittest.TestCase):
         self.assertIn("60 pasos", page)
         self.assertIn("Motorola Edge", page)
         self.assertIn("Sin datos en la consulta", page)
+        self.assertIn("Última sincronización", page)
+        self.assertIn("Última medición registrada", page)
+        self.assertIn("Caminata", page)
 
 
 if __name__ == "__main__":

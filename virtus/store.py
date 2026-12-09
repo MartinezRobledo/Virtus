@@ -76,27 +76,100 @@ def initialize():
                 last_data_ms INTEGER,
                 PRIMARY KEY (device, feed)
             );
+            CREATE TABLE IF NOT EXISTS exercise_routes (
+                device TEXT NOT NULL REFERENCES monitor_devices(id), route_key TEXT NOT NULL,
+                start_ms INTEGER NOT NULL, end_ms INTEGER NOT NULL, observed_ms INTEGER NOT NULL,
+                title TEXT NOT NULL, points TEXT NOT NULL, PRIMARY KEY (device, route_key)
+            );
+            CREATE INDEX IF NOT EXISTS exercise_routes_time ON exercise_routes(end_ms, start_ms);
             CREATE TABLE IF NOT EXISTS monitor_cursors (
                 bucket TEXT PRIMARY KEY, end_ms INTEGER NOT NULL
+            );
+            CREATE TABLE IF NOT EXISTS checkins (
+                day TEXT PRIMARY KEY, routine TEXT NOT NULL, environment TEXT NOT NULL
+            );
+            CREATE TABLE IF NOT EXISTS goals (
+                id TEXT PRIMARY KEY, created_day TEXT NOT NULL, title TEXT NOT NULL,
+                reason TEXT NOT NULL, importance INTEGER NOT NULL, due TEXT,
+                unit TEXT NOT NULL, baseline REAL NOT NULL, target REAL NOT NULL, criterion TEXT NOT NULL,
+                cue TEXT NOT NULL, place TEXT NOT NULL, action TEXT NOT NULL,
+                setup TEXT NOT NULL, reward TEXT NOT NULL, archived INTEGER NOT NULL DEFAULT 0
+            );
+            CREATE TABLE IF NOT EXISTS goal_evidence (
+                goal_id TEXT NOT NULL REFERENCES goals(id), day TEXT NOT NULL, value REAL NOT NULL,
+                note TEXT NOT NULL, PRIMARY KEY(goal_id, day)
+            );
+            CREATE TABLE IF NOT EXISTS habit_reviews (
+                goal_id TEXT NOT NULL REFERENCES goals(id), day TEXT NOT NULL, outcome TEXT NOT NULL,
+                note TEXT NOT NULL, PRIMARY KEY(goal_id, day)
+            );
+            CREATE TABLE IF NOT EXISTS goal_intents (
+                id TEXT PRIMARY KEY, created_day TEXT NOT NULL, title TEXT NOT NULL,
+                archived INTEGER NOT NULL DEFAULT 0
+            );
+            INSERT OR IGNORE INTO goal_intents (id, created_day, title, archived)
+                SELECT id, created_day, title, archived FROM goals;
+            CREATE TABLE IF NOT EXISTS goal_intent_reviews (
+                goal_id TEXT NOT NULL REFERENCES goal_intents(id), day TEXT NOT NULL, outcome TEXT NOT NULL,
+                note TEXT NOT NULL, PRIMARY KEY(goal_id, day)
+            );
+            INSERT OR IGNORE INTO goal_intent_reviews (goal_id, day, outcome, note)
+                SELECT goal_id, day, outcome, note FROM habit_reviews;
+            CREATE TABLE IF NOT EXISTS checkpoints (
+                id TEXT PRIMARY KEY, goal_id TEXT NOT NULL REFERENCES goal_intents(id),
+                kind TEXT NOT NULL, title TEXT NOT NULL, prompt TEXT NOT NULL,
+                opens TEXT NOT NULL, due TEXT NOT NULL, spec TEXT NOT NULL,
+                final INTEGER NOT NULL DEFAULT 0, created_at TEXT NOT NULL
+            );
+            CREATE INDEX IF NOT EXISTS checkpoints_goal ON checkpoints(goal_id, due, created_at);
+            CREATE TABLE IF NOT EXISTS checkpoint_attempts (
+                id TEXT PRIMARY KEY, checkpoint_id TEXT NOT NULL REFERENCES checkpoints(id),
+                body TEXT NOT NULL, report TEXT, created_at TEXT NOT NULL,
+                verdict TEXT, score INTEGER, feedback TEXT, reviewed_at TEXT
+            );
+            CREATE INDEX IF NOT EXISTS checkpoint_attempt_date ON checkpoint_attempts(checkpoint_id, created_at);
+            CREATE TABLE IF NOT EXISTS agent_messages (
+                id TEXT PRIMARY KEY, goal_id TEXT REFERENCES goal_intents(id),
+                author TEXT NOT NULL, kind TEXT NOT NULL, body TEXT NOT NULL,
+                reply_to TEXT REFERENCES agent_messages(id), created_at TEXT NOT NULL, handled_at TEXT
+            );
+            CREATE UNIQUE INDEX IF NOT EXISTS agent_message_one_reply ON agent_messages(reply_to) WHERE author='user';
+            CREATE TABLE IF NOT EXISTS character_profiles (
+                id TEXT PRIMARY KEY, title TEXT NOT NULL, summary TEXT NOT NULL,
+                checkpoint_ids TEXT NOT NULL, created_at TEXT NOT NULL
+            );
+            CREATE TABLE IF NOT EXISTS character_snapshots (
+                id TEXT PRIMARY KEY, payload TEXT NOT NULL, created_at TEXT NOT NULL
+            );
+            CREATE TABLE IF NOT EXISTS agent_analyses (
+                id TEXT PRIMARY KEY, state TEXT NOT NULL, requested_at TEXT NOT NULL,
+                lease TEXT, lease_until TEXT, finished_at TEXT, summary TEXT
+            );
+            CREATE TABLE IF NOT EXISTS spatial_layouts (
+                version INTEGER PRIMARY KEY, payload TEXT NOT NULL, saved_at TEXT NOT NULL
             );
         """)
 
 
 def save_entry(entry_id, kind, body, day, source):
+    with closing(connect()) as con, con:
+        return write_entry(con, entry_id, kind, body, day, source)
+
+
+def write_entry(con, entry_id, kind, body, day, source):
     entry_id = clean(entry_id, 100)
     day = day_key(day)
     body = clean(body, 2000)
     if kind not in {"activity", "context"}:
         raise ValueError("Elegí actividad o contexto.")
-    with closing(connect()) as con, con:
-        con.execute("""
-            INSERT INTO entries (id, kind, body, day, created_at, source)
-            VALUES (?, ?, ?, ?, ?, ?) ON CONFLICT(id) DO NOTHING
-        """, (entry_id, kind, body, day, now().isoformat(timespec="seconds"), source))
-        entry = dict(con.execute("SELECT * FROM entries WHERE id = ?", (entry_id,)).fetchone())
-        if (entry["kind"], entry["body"], entry["day"], entry["source"]) != (kind, body, day, source):
-            raise ValueError("Ese identificador ya corresponde a otro registro.")
-        return entry
+    con.execute("""
+        INSERT INTO entries (id, kind, body, day, created_at, source)
+        VALUES (?, ?, ?, ?, ?, ?) ON CONFLICT(id) DO NOTHING
+    """, (entry_id, kind, body, day, now().isoformat(timespec="seconds"), source))
+    entry = dict(con.execute("SELECT * FROM entries WHERE id = ?", (entry_id,)).fetchone())
+    if (entry["kind"], entry["body"], entry["day"], entry["source"]) != (kind, body, day, source):
+        raise ValueError("Ese identificador ya corresponde a otro registro.")
+    return entry
 
 
 def entries(start, end, limit=100, pending=False):
@@ -168,13 +241,27 @@ def publish_plan(day, focus, items, expected_version):
         status = item.get("status", "unknown")
         if status not in STATUSES:
             raise ValueError("Estado de actividad desconocido.")
-        normalized.append({
+        record = {
             "title": clean(item["title"], 160),
             "time": hour,
             "minutes": minutes,
             "status": status,
             "goal": clean(item["goal"], 160) if item.get("goal") else None,
-        })
+        }
+        if item.get("habit"):
+            details = item["habit"]
+            record["habit"] = {
+                key: clean(details[key], limit)
+                for key, limit in (("cue", 90), ("place", 90), ("setup", 220), ("reward", 120))
+            }
+            if details.get("energy_period"):
+                record["habit"]["energy_period"] = clean(details["energy_period"], 32)
+            for field in ("stage", "experiment_started", "reviewed_through"):
+                if details.get(field):
+                    record["habit"][field] = clean(details[field], 32)
+            if details.get("goal_id"):
+                record["habit"]["goal_id"] = clean(details["goal_id"], 40)
+        normalized.append(record)
     normalized.sort(key=lambda item: item["time"] or "24:00")
     with closing(connect()) as con, con:
         con.execute("BEGIN IMMEDIATE")
