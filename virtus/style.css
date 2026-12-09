@@ -146,9 +146,11 @@ textarea { resize: vertical; min-height: 72px; }
     display: grid; place-items: center; padding: 0; color: #fff; background: #234f40; border: 2px solid #fff;
     border-radius: 50%; font: 700 17px/1 system-ui, sans-serif; touch-action: none; cursor: grab; box-shadow: 0 1px 4px #344b45; }
 .spatial-handle:active { cursor: grabbing; }
+.spatial-handle[hidden] { display: none; }
 #plan-actions { margin-top: 8px; }
 #plan-actions [hidden] { display: none; }
-#plan-measures { align-self: center; font-size: .9rem; color: var(--muted); }
+#plan-measures, #scene-elevation { align-self: center; font-size: .9rem; color: var(--muted); }
+#scene-elevation:not([hidden]) { display: block; margin-top: 8px; }
 .spatial-inspector { display: grid; gap: 8px; }
 .spatial-fields, .spatial-vertices, .spatial-vertices > div { display: grid; gap: 8px; grid-template-columns: repeat(auto-fit, minmax(110px, 1fr)); }
 .spatial-vertices { grid-column: 1 / -1; }

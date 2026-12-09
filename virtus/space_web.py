@@ -64,7 +64,14 @@ def page(token, error="", saved=False, restore_draft=False):
     <section class="card spatial-canvas"><div class="card-header"><h2>Vista 3D</h2>
       <div><button class="button" id="rotate-left" type="button" aria-label="Girar la vista a la izquierda">↶</button>
       <button class="button" id="rotate-right" type="button" aria-label="Girar la vista a la derecha">↷</button></div>
-    </div><canvas id="perspective-view" width="700" height="490" aria-label="Representación tridimensional giratoria del plano"></canvas></section>
+    </div>
+      <div class="spatial-stage">
+        <canvas id="perspective-view" width="700" height="490" aria-label="Representación tridimensional giratoria del plano"></canvas>
+        <button id="raise-object" class="spatial-handle" type="button" aria-label="Subir o bajar objeto"
+                title="Arrastrá hacia arriba o abajo para mover el objeto" hidden>↕</button>
+      </div>
+      <output id="scene-elevation" hidden></output>
+    </section>
   </div>
   <section class="card spatial-inspector">
     <h2>Propiedades</h2>

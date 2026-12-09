@@ -21,6 +21,7 @@
     const floorCanvas = byId("floor-view");
     const viewCanvas = byId("perspective-view");
     const handles = byId("plan-handles");
+    const elevationHandle = byId("raise-object");
     const fields = ["x", "y", "z", "width", "depth", "height", "rotation"];
     const fills = {
         desk: "#647c8c", corner_desk: "#647c8c", corner_desk_right: "#647c8c", table: "#ad7c57",
@@ -34,6 +35,7 @@
         pedestal_fan: "#72959a",
     };
     const grid = 25;
+    const verticalScale = .83;
     const state = {selected: null, mode: "select", outline: [], yaw: -.62, margin: 0, drag: null};
     let floorBounds, camera, hits = [];
 
@@ -274,11 +276,15 @@
         }
     }
 
+    function rotateScenePoint([x, y, z], sin, cos) {
+        return [x * cos - y * sin, (x * sin + y * cos) * .52 - z * verticalScale];
+    }
+
     function drawScene() {
         const ctx = viewCanvas.getContext("2d");
         ctx.clearRect(0, 0, viewCanvas.width, viewCanvas.height);
         const sin = Math.sin(state.yaw), cos = Math.cos(state.yaw);
-        const rotate = ([x, y, z]) => [x * cos - y * sin, (x * sin + y * cos) * .52 - z * .83];
+        const rotate = point => rotateScenePoint(point, sin, cos);
         const depth = ([x, y, z]) => x * sin + y * cos + z * .65;
         const mesh = [];
         const ground = [];
@@ -314,7 +320,7 @@
                 }
             }
         }
-        if (!state.drag || state.drag.canvas !== viewCanvas) {
+        if (!state.elevating && state.drag?.canvas !== viewCanvas) {
             const vertices = [...ground.flat(), ...mesh.flatMap(face => face.vertices)];
             const extent = vertices.length ? bounds(vertices.map(rotate)) : bounds([[0, 0], [500, 270]]);
             camera = {projection: makeProjection(viewCanvas, extent, 38), sin, cos};
@@ -335,6 +341,31 @@
             ctx.fillStyle = "#55695d";
             ctx.fillText("Dibujá un ambiente para verlo en 3D.", 45, 70);
         }
+        positionElevation();
+    }
+
+    function positionElevation() {
+        const item = selected();
+        const canRaise = state.mode === "select" && item && !isRoom(item) && !item.support_id;
+        const elevation = byId("scene-elevation");
+        elevationHandle.hidden = elevation.hidden = !canRaise;
+        if (!canRaise || !viewCanvas.clientWidth) return;
+        const {projection, sin, cos} = camera;
+        const [x, y, z] = item.position;
+        const [px, py] = projection.forward(...rotateScenePoint([x, y, z + item.size[2]], sin, cos));
+        const pad = 18 * viewCanvas.width / viewCanvas.clientWidth;
+        elevationHandle.style.left = `${100 * limit(px, pad, viewCanvas.width - pad) / viewCanvas.width}%`;
+        elevationHandle.style.top = `${100 * limit(py - 1.4 * pad, pad, viewCanvas.height - pad) / viewCanvas.height}%`;
+        elevation.value = `Base a ${z} cm del piso`;
+    }
+
+    function elevationChange(item) {
+        const follow = followSurface(item);
+        const hasLoad = model.objects.some(child => child.support_id === item.id);
+        return z => {
+            item.position[2] = limit(z, 0, hasLoad ? 1000 - item.size[2] : 1000);
+            follow();
+        };
     }
 
     function inside(vertices, [x, y]) {
@@ -737,10 +768,44 @@
     document.addEventListener("keydown", event => {
         if (event.key === "Escape" && state.mode === "support") changeMode("select");
     });
-    window.addEventListener("resize", positionHandles);
+    window.addEventListener("resize", () => {
+        positionHandles();
+        positionElevation();
+    });
     byId("palette").onchange = () => { if (state.mode === "place") changeMode("place"); };
     byId("rotate-left").onclick = () => { state.yaw -= Math.PI / 8; drawScene(); };
     byId("rotate-right").onclick = () => { state.yaw += Math.PI / 8; drawScene(); };
+    elevationHandle.addEventListener("pointerdown", event => {
+        event.preventDefault();
+        elevationHandle.focus({preventScroll: true});
+        const item = selected();
+        const change = elevationChange(item);
+        const [, startY] = pointer(event, viewCanvas);
+        const base = item.position[2], scale = camera.projection.scale * verticalScale;
+        state.elevating = true;
+        elevationHandle.setPointerCapture(event.pointerId);
+        const move = current => {
+            const [, y] = pointer(current, viewCanvas);
+            change(base + (startY - y) / scale);
+            draw();
+        };
+        elevationHandle.addEventListener("pointermove", move);
+        elevationHandle.addEventListener("lostpointercapture", () => {
+            elevationHandle.removeEventListener("pointermove", move);
+            state.elevating = false;
+            syncInspector();
+            draw();
+        }, {once: true});
+    });
+    elevationHandle.addEventListener("keydown", event => {
+        if (event.key !== "ArrowUp" && event.key !== "ArrowDown") return;
+        event.preventDefault();
+        const item = selected();
+        const step = event.shiftKey ? 25 : 5;
+        elevationChange(item)(item.position[2] + (event.key === "ArrowUp" ? step : -step));
+        syncInspector();
+        draw();
+    });
     byId("expand-plan").onclick = () => { state.margin += 200; fitFloor(); draw(); };
     byId("selection").onchange = event => select(event.target.value);
     byId("element-label").onchange = event => {
