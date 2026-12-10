@@ -130,7 +130,7 @@ Dejá el origen en blanco para importar los agregados combinados de Health Conne
 
 La pantalla **Dispositivos** (`/dispositivos`) registra equipos y muestra su último envío. Al crear un dispositivo, Virtus enseña el token una sola vez. La ruta `POST /v1/monitoring/desktop-batches` recibe actividad de ActivityWatch con ese token y acepta solo fuentes de computadora y navegador.
 
-En Windows, instalá ActivityWatch y Tailscale. Ingresá a la misma red privada de Tailscale que Debian. Descargá `windows/virtus_activitywatch.py` desde el proyecto, configurá `VIRTUS_ENDPOINT` con `https://adridebian.tailce1917.ts.net` y `VIRTUS_TOKEN` con el token de **Dispositivos**, y ejecutalo con Python. El script consulta ActivityWatch en localhost cada cinco minutos, guarda solo el nombre de la aplicación, los intervalos de actividad y los dominios web, y envía lotes al receptor HTTPS.
+En Windows, instalá ActivityWatch, Tailscale y Python 3. Ingresá a la misma red privada de Tailscale que Debian. Descargá la carpeta `windows/` del proyecto y ejecutá `Start-VirtusCollector.ps1 -Install` en PowerShell. El asistente pide el token una vez, lo guarda protegido para tu cuenta de Windows y configura el envío al iniciar sesión. El recolector consulta ActivityWatch en localhost cada cinco minutos, guarda solo el nombre de la aplicación, los intervalos de actividad y los dominios web, y envía lotes al receptor HTTPS.
 
 El token solo se muestra al crear el equipo. Si se pierde, revocá ese acceso y generá otro dispositivo. No guardes el token en Git ni lo pegues en el historial de PowerShell.
 
