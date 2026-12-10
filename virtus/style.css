@@ -301,3 +301,11 @@ textarea { resize: vertical; min-height: 72px; }
 .rpg-analysis { display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; }
 .rpg-analysis p { margin-top: 5px; line-height: 1.5; }
 .rpg-analysis form { margin: 0; }
+.device-list { list-style: none; padding: 0; display: grid; gap: 12px; }
+.device-list li { display: flex; justify-content: space-between; align-items: center; gap: 16px; padding: 12px 0; border-bottom: 1px solid #e2e4da; }
+.device-list small { display: block; margin-top: 4px; color: #596259; }
+.device-list form { margin: 0; }
+.device-pair-form { display: grid; gap: 10px; max-width: 480px; }
+.device-pair-form input:not([type=hidden]) { padding: 10px; border: 1px solid #c9cec1; border-radius: 6px; font: inherit; }
+.notice code { display: block; overflow-wrap: anywhere; padding: 10px; background: #f2f4ec; }
+@media (max-width: 520px) { .device-list li { align-items: flex-start; flex-direction: column; } }

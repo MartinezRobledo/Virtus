@@ -7,7 +7,7 @@ def page():
 <title>Acerca de · Virtus</title><link rel="stylesheet" href="/style.css"></head>
 <body><header class="bar"><div class="shell bar-inner">
 <a class="brand" href="/"><span class="logo" aria-hidden="true">V</span> Virtus</a>
-<nav aria-label="Secciones"><a href="/">Panel</a><a href="/entorno">Entorno 3D</a><a href="/acerca-de" aria-current="page">Acerca de</a></nav>
+<nav aria-label="Secciones"><a href="/">Panel</a><a href="/entorno">Entorno 3D</a><a href="/dispositivos">Dispositivos</a><a href="/acerca-de" aria-current="page">Acerca de</a></nav>
 </div></header>
 <main class="shell about">
   <div class="about-intro">

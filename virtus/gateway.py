@@ -9,6 +9,7 @@ from ipaddress import ip_address
 from . import monitoring, store
 
 PATH = "/v1/monitoring/batches"
+DESKTOP_PATH = "/v1/monitoring/desktop-batches"
 TOKEN = re.compile(r"Bearer ([A-Za-z0-9_-]{43})\Z")
 MAX_BODY = 512 * 1024
 
@@ -33,7 +34,7 @@ class Handler(BaseHTTPRequestHandler):
         self.wfile.write(body)
 
     def do_POST(self):
-        if self.path != PATH:
+        if self.path not in {PATH, DESKTOP_PATH}:
             self.reply(404, {"error": "Ruta desconocida."})
             return
         auth = TOKEN.fullmatch(self.headers.get("Authorization", ""))
@@ -52,7 +53,8 @@ class Handler(BaseHTTPRequestHandler):
             return
         try:
             payload = json.loads(self.rfile.read(size))
-            result = monitoring.ingest(auth[1], payload)
+            feeds = monitoring.DESKTOP_FEEDS if self.path == DESKTOP_PATH else monitoring.PHONE_FEEDS
+            result = monitoring.ingest(auth[1], payload, feeds=feeds)
         except PermissionError:
             self.reply(401, {"error": "Token inválido o revocado."})
         except (ValueError, RecursionError) as error:
