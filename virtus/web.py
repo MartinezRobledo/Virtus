@@ -10,7 +10,7 @@ from pathlib import Path
 from urllib.parse import parse_qs, quote, urlsplit
 from uuid import uuid4
 
-from . import (about_web, analysis_queue, character, character_web, checkpoints, companion, habits, journey_web, monitoring,
+from . import (about_web, analysis_queue, character, character_web, checkpoints, companion, devices_web, habits, journey_web, monitoring,
                pixel_art, planning_web, route_web, space_web, spaces, store)
 
 CSS = Path(__file__).with_name("style.css")
@@ -202,7 +202,7 @@ def dashboard(day, token, *, notice="", error="", body="", kind="activity", entr
     <div class="shell bar-inner">
         <a class="brand" href="/" aria-label="Virtus, volver a hoy"><span class="logo" aria-hidden="true">V</span>Virtus</a>
         <nav aria-label="Secciones">
-            <a href="/personaje">Personaje</a>            <a href="#planificacion">Estado y objetivos</a><a href="/entorno">Entorno 3D</a><a href="#plan">Plan</a><a href="#monitoreo">Monitoreo</a><a href="#historial">Historial</a><a href="/acerca-de">Acerca de</a>
+            <a href="/personaje">Personaje</a>            <a href="#planificacion">Estado y objetivos</a><a href="/entorno">Entorno 3D</a><a href="#plan">Plan</a><a href="#monitoreo">Monitoreo</a><a href="#historial">Historial</a><a href="/dispositivos">Dispositivos</a><a href="/acerca-de">Acerca de</a>
         </nav>
         <a class="button bar-action" href="#registro">＋ Registrar</a>
     </div>
@@ -347,6 +347,8 @@ class Handler(BaseHTTPRequestHandler):
                 self.send_content(sprite, "image/png")
         elif url.path == "/acerca-de":
             self.send_content(about_web.page())
+        elif url.path == "/dispositivos":
+            self.send_content(devices_web.page(self.server.csrf))
         elif url.path == "/entorno":
             self.send_content(space_web.page(self.server.csrf, saved=parse_qs(url.query).get("saved") == ["1"]))
         elif url.path == "/entorno.json":
@@ -368,7 +370,8 @@ class Handler(BaseHTTPRequestHandler):
     def do_POST(self):
         if not self.valid_host():
             return
-        if self.path not in {"/entries", "/planning", "/entorno", "/trayecto", "/bandeja", "/analisis"}:
+        if self.path not in {"/entries", "/planning", "/entorno", "/trayecto", "/bandeja", "/analisis",
+                             "/dispositivos", "/dispositivos/revocar"}:
             self.send_content("Página inexistente.", "text/plain; charset=utf-8", 404)
             return
         try:
@@ -388,6 +391,21 @@ class Handler(BaseHTTPRequestHandler):
         if self.path == "/analisis":
             analysis_queue.request()
             self.send_content("", status=303, location="/personaje#analisis")
+            return
+        if self.path == "/dispositivos":
+            try:
+                issued = monitoring.pair(form.get("name", ""))
+            except ValueError as error:
+                self.send_content(devices_web.page(self.server.csrf, error=str(error)), status=422)
+                return
+            self.send_content(devices_web.page(self.server.csrf,
+                                               issued={"id": issued[0], "token": issued[1]}))
+            return
+        if self.path == "/dispositivos/revocar":
+            if not monitoring.revoke(form.get("device", "")):
+                self.send_content(devices_web.page(self.server.csrf, error="No se encontró un dispositivo activo."), status=404)
+                return
+            self.send_content("", status=303, location="/dispositivos")
             return
         if self.path in {"/trayecto", "/bandeja"}:
             self.save_journey(form)

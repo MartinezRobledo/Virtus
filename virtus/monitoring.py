@@ -62,7 +62,12 @@ def revoke(device):
 def devices():
     with closing(store.connect()) as con:
         return [dict(row) for row in con.execute("""
-            SELECT id, name, token_hash IS NOT NULL AS active FROM monitor_devices ORDER BY created_ms
+            SELECT d.id, d.name, d.token_hash IS NOT NULL AS active,
+                   MAX(r.received_ms, COALESCE(MAX(s.end_ms), 0)) AS last_seen_ms
+            FROM monitor_devices d
+            LEFT JOIN monitor_reports r ON r.device=d.id
+            LEFT JOIN monitor_samples s ON s.device=d.id
+            GROUP BY d.id ORDER BY d.created_ms
         """)]
 
 
@@ -151,7 +156,7 @@ def write(con, device, samples, reports):
           for feed, state, observed in reports))
 
 
-def ingest(token, payload):
+def ingest(token, payload, *, feeds=PHONE_FEEDS):
     from . import routes
 
     with closing(store.connect()) as con, con:
@@ -159,7 +164,7 @@ def ingest(token, payload):
         row = con.execute("SELECT id FROM monitor_devices WHERE token_hash = ?", (digest(token),)).fetchone()
         if row is None:
             raise PermissionError("Token inválido.")
-        samples, reports = validate_batch(payload, PHONE_FEEDS)
+        samples, reports = validate_batch(payload, feeds)
         route_records = routes.validate(payload.get("routes", []))
         notes = payload.get("notes", [])
         if not isinstance(notes, list) or len(notes) > 25:

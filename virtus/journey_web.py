@@ -7,7 +7,7 @@ from . import checkpoints, companion, store
 
 def shell(title, current, body):
     sections = [("/personaje", "Personaje"), ("/", "Panel"), ("/trayecto", "Checkpoints"),
-                ("/bandeja", "Bandeja"), ("/acerca-de", "Acerca de")]
+                ("/bandeja", "Bandeja"), ("/dispositivos", "Dispositivos"), ("/acerca-de", "Acerca de")]
     links = []
     for path, label in sections:
         active = ' aria-current="page"' if current == path else ""
